@@ -490,6 +490,7 @@ bool GSDeviceWebGPU::CheckFeatures()
 	m_features.vs_expand = !GSConfig.DisableVertexShaderExpand;
 	m_features.multidraw_fb_copy = GSConfig.OverrideTextureBarriers != 0;
 	m_features.texture_barrier = false;
+	m_features.costly_barriers = Host::GetBaseBoolSettingValue("EmuCore/GS", "WebGPUHardwareDestAlpha", true);
 	m_features.provoking_vertex_last = false;
 	m_features.point_expand = false;
 	m_features.line_expand = false;

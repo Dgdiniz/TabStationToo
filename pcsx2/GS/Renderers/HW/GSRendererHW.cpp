@@ -7038,6 +7038,30 @@ void GSRendererHW::EmulateBlending(int rt_alpha_min, int rt_alpha_max, DATEOptio
 	const bool blend_ad = m_conf.ps.blend_c == 1;
 	bool blend_ad_alpha_masked = blend_ad && !m_conf.colormask.wa;
 	const bool is_basic_blend = GSConfig.AccurateBlendingUnit != AccBlendLevel::Minimum;
+	// Where a barrier is a copy that ends the render pass (WebGPU), a game that blends many small draws by
+	// destination alpha pays a pass for each (Need for Speed Underground 2: 1,400 a frame in its menus, 13 % speed).
+	// The hardware can blend these with no barrier, as it does when the draw writes alpha: in the two passes of
+	// BLEND_HW3 below, or in one where the target's alpha is held scaled.
+	// The second pass draws the same primitives again, under the same tests, so the first must not change what
+	// they pass: no destination alpha test, and a depth write only where the same depth passes again (GEQUAL,
+	// primitives that do not overlap). Two passes need primitives that do not overlap, except Cs*Ad + Cd and
+	// Cd - Cs*Ad on a depth the draw leaves alone: with alpha masked Ad does not change, and adding (or
+	// subtracting) twice with clamping gives the same sum in any order.
+	// These conditions hold for every draw taken here, the ones blended in one pass too: taking any draw whose
+	// target alpha could be scaled lost God of War II its text (2026-11-19).
+	bool hw_ad_blend = false;
+	if (features.costly_barriers && blend_ad_alpha_masked && is_basic_blend && COLCLAMP.CLAMP && !m_conf.require_one_barrier &&
+		!m_conf.require_full_barrier)
+	{
+		const HWBlend ad_blend = GSDevice::GetBlend(static_cast<u8>(((m_conf.ps.blend_a * 3 + m_conf.ps.blend_b) * 3 + 1) * 3 + m_conf.ps.blend_d));
+		const bool depth_untouched = m_cached_ctx.ZBUF.ZMSK || m_cached_ctx.TEST.ZTST == ZTST_ALWAYS;
+		const bool two_passes = !m_cached_ctx.TEST.DATE &&
+								((m_prim_overlap == PRIM_OVERLAP_NO && (depth_untouched || m_cached_ctx.TEST.ZTST == ZTST_GEQUAL)) ||
+									(ad_blend.dst == GSDevice::CONST_ONE && depth_untouched));
+		hw_ad_blend = ad_blend.flags == BLEND_HW3 && two_passes;
+	}
+	if (hw_ad_blend)
+		blend_ad_alpha_masked = false;
 	if (blend_ad_alpha_masked && ((is_basic_blend || (COLCLAMP.CLAMP == 0) || m_conf.require_one_barrier)))
 	{
 		// Swap Ad with As for hw blend.
@@ -7092,7 +7116,7 @@ void GSRendererHW::EmulateBlending(int rt_alpha_min, int rt_alpha_max, DATEOptio
 	// HW blend can be done in multiple passes when there's no overlap.
 	// Blend multi pass is only useful when texture barriers aren't supported.
 	// Speed wise Texture barriers > blend multi pass > texture copies.
-	const bool blend_multi_pass_support = !features.texture_barrier && no_prim_overlap && is_basic_blend && COLCLAMP.CLAMP;
+	const bool blend_multi_pass_support = !features.texture_barrier && (no_prim_overlap || hw_ad_blend) && is_basic_blend && COLCLAMP.CLAMP;
 	const bool bmix1_multi_pass1 = blend_multi_pass_support && blend_mix1 && (alpha_c0_high_max_one || alpha_c2_high_one) && m_conf.ps.blend_d == 2;
 	const bool bmix1_multi_pass2 = blend_multi_pass_support && (blend_flag & BLEND_MIX1) && m_conf.ps.blend_b == m_conf.ps.blend_d && !m_conf.ps.dither && alpha_high_one;
 	const bool bmix3_multi_pass = blend_multi_pass_support && blend_mix3 && !m_conf.ps.dither && alpha_high_one;

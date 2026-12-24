@@ -1421,6 +1421,7 @@ public:
 		bool aa1                  : 1; ///< Supports the GS AA1 feature.
 		bool rov                  : 1; ///< Supports rasterizer ordered views for both depth and color.
 		bool copyless_ds_as_rt    : 1; ///< Supports DS as RT without any copies.
+		bool costly_barriers      : 1; ///< A feedback copy ends the render pass (WebGPU): prefer blending by destination alpha in hardware.
 		FeatureSupport()
 		{
 			memset(this, 0, sizeof(*this));
