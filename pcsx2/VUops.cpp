@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#include "ChopZero.h"
 #include "Common.h"
 #include "VUops.h"
 #include "GS.h"
@@ -465,7 +466,25 @@ static __fi float vuDouble(u32 f)
 }
 #endif
 
-static __fi float vuADD_TriAceHack(u32 a, u32 b)
+// The games that check VU0's arithmetic bit by bit (VuAddSubHack, the tri-Ace games) need its results cut as
+// the PS2 cuts them. PCSX2 has the processor cut every result; where it cannot (WebAssembly), VU0 does it for
+// these games alone.
+static __fi bool vuChops(VURegs* VU)
+{
+#ifdef __EMSCRIPTEN__
+	return VU == &VU0 && CHECK_VUADDSUBHACK;
+#else
+	return false;
+#endif
+}
+
+static __fi float vuAdd(bool chop, float a, float b) { return chop ? ChopZero::Add(a, b) : a + b; }
+static __fi float vuSub(bool chop, float a, float b) { return chop ? ChopZero::Sub(a, b) : a - b; }
+static __fi float vuMul(bool chop, float a, float b) { return chop ? ChopZero::Mul(a, b) : a * b; }
+static __fi float vuDiv(bool chop, float a, float b) { return chop ? ChopZero::Div(a, b) : a / b; }
+static __fi float vuSqrt(bool chop, float a) { return chop ? ChopZero::Sqrt(a) : static_cast<float>(sqrt(a)); }
+
+static __fi float vuADD_TriAceHack(bool chop, u32 a, u32 b)
 {
 	// On VU0 TriAce Games use ADDi and expects these bit-perfect results:
 	//if (a == 0xb3e2a619 && b == 0x42546666) return vuDouble(0x42546666);
@@ -488,7 +507,7 @@ static __fi float vuADD_TriAceHack(u32 a, u32 b)
 	s32 bExp = (b >> 23) & 0xff;
 	if (aExp - bExp >= 25) b &= 0x80000000;
 	if (aExp - bExp <=-25) a &= 0x80000000;
-	float ret = vuDouble(a) + vuDouble(b);
+	float ret = vuAdd(chop, vuDouble(a), vuDouble(b));
 	//DevCon.WriteLn("aExp = %d, bExp = %d", aExp, bExp);
 	//DevCon.WriteLn("0x%08x + 0x%08x = 0x%08x", a, b, (u32&)ret);
 	//DevCon.WriteLn("%f + %f = %f", vuDouble(a), vuDouble(b), ret);
@@ -530,31 +549,33 @@ static __fi VECTOR* _getDst(VURegs* VU)
 		return &VU->VF[_Fd_];
 }
 
-template <float(*Fn)(u32, u32), MACOpDst Dst>
+template <float(*Fn)(bool, u32, u32), MACOpDst Dst>
 static __fi void applyBinaryMACOp(VURegs* VU)
 {
 	VECTOR* dst = _getDst<Dst>(VU);
-	if (_X) { dst->i.x = VU_MACx_UPDATE(VU, Fn(VU->VF[_Fs_].i.x, VU->VF[_Ft_].i.x)); } else VU_MACx_CLEAR(VU);
-	if (_Y) { dst->i.y = VU_MACy_UPDATE(VU, Fn(VU->VF[_Fs_].i.y, VU->VF[_Ft_].i.y)); } else VU_MACy_CLEAR(VU);
-	if (_Z) { dst->i.z = VU_MACz_UPDATE(VU, Fn(VU->VF[_Fs_].i.z, VU->VF[_Ft_].i.z)); } else VU_MACz_CLEAR(VU);
-	if (_W) { dst->i.w = VU_MACw_UPDATE(VU, Fn(VU->VF[_Fs_].i.w, VU->VF[_Ft_].i.w)); } else VU_MACw_CLEAR(VU);
+	const bool chop = vuChops(VU);
+	if (_X) { dst->i.x = VU_MACx_UPDATE(VU, Fn(chop, VU->VF[_Fs_].i.x, VU->VF[_Ft_].i.x)); } else VU_MACx_CLEAR(VU);
+	if (_Y) { dst->i.y = VU_MACy_UPDATE(VU, Fn(chop, VU->VF[_Fs_].i.y, VU->VF[_Ft_].i.y)); } else VU_MACy_CLEAR(VU);
+	if (_Z) { dst->i.z = VU_MACz_UPDATE(VU, Fn(chop, VU->VF[_Fs_].i.z, VU->VF[_Ft_].i.z)); } else VU_MACz_CLEAR(VU);
+	if (_W) { dst->i.w = VU_MACw_UPDATE(VU, Fn(chop, VU->VF[_Fs_].i.w, VU->VF[_Ft_].i.w)); } else VU_MACw_CLEAR(VU);
 	VU_STAT_UPDATE(VU);
 }
 
-template <float(*Fn)(u32, u32), MACOpDst Dst>
+template <float(*Fn)(bool, u32, u32), MACOpDst Dst>
 static __fi void applyBinaryMACOpBroadcast(VURegs* VU, u32 bc)
 {
 	VECTOR* dst = _getDst<Dst>(VU);
-	if (_X) { dst->i.x = VU_MACx_UPDATE(VU, Fn(VU->VF[_Fs_].i.x, bc)); } else VU_MACx_CLEAR(VU);
-	if (_Y) { dst->i.y = VU_MACy_UPDATE(VU, Fn(VU->VF[_Fs_].i.y, bc)); } else VU_MACy_CLEAR(VU);
-	if (_Z) { dst->i.z = VU_MACz_UPDATE(VU, Fn(VU->VF[_Fs_].i.z, bc)); } else VU_MACz_CLEAR(VU);
-	if (_W) { dst->i.w = VU_MACw_UPDATE(VU, Fn(VU->VF[_Fs_].i.w, bc)); } else VU_MACw_CLEAR(VU);
+	const bool chop = vuChops(VU);
+	if (_X) { dst->i.x = VU_MACx_UPDATE(VU, Fn(chop, VU->VF[_Fs_].i.x, bc)); } else VU_MACx_CLEAR(VU);
+	if (_Y) { dst->i.y = VU_MACy_UPDATE(VU, Fn(chop, VU->VF[_Fs_].i.y, bc)); } else VU_MACy_CLEAR(VU);
+	if (_Z) { dst->i.z = VU_MACz_UPDATE(VU, Fn(chop, VU->VF[_Fs_].i.z, bc)); } else VU_MACz_CLEAR(VU);
+	if (_W) { dst->i.w = VU_MACw_UPDATE(VU, Fn(chop, VU->VF[_Fs_].i.w, bc)); } else VU_MACw_CLEAR(VU);
 	VU_STAT_UPDATE(VU);
 }
 
-static __fi float _vuOpADD(u32 fs, u32 ft)
+static __fi float _vuOpADD(bool chop, u32 fs, u32 ft)
 {
-	return vuDouble(fs) + vuDouble(ft);
+	return vuAdd(chop, vuDouble(fs), vuDouble(ft));
 }
 
 static __fi void _vuADD(VURegs* VU)
@@ -603,9 +624,9 @@ static __fi void _vuADDAy(VURegs* VU) { vuADDAbc(VU, VU->VF[_Ft_].i.y); }
 static __fi void _vuADDAz(VURegs* VU) { vuADDAbc(VU, VU->VF[_Ft_].i.z); }
 static __fi void _vuADDAw(VURegs* VU) { vuADDAbc(VU, VU->VF[_Ft_].i.w); }
 
-static __fi float _vuOpSUB(u32 fs, u32 ft)
+static __fi float _vuOpSUB(bool chop, u32 fs, u32 ft)
 {
-	return vuDouble(fs) - vuDouble(ft);
+	return vuSub(chop, vuDouble(fs), vuDouble(ft));
 }
 
 static __fi void _vuSUB(VURegs* VU)
@@ -642,9 +663,9 @@ static __fi void _vuSUBAy(VURegs* VU) { vuSUBAbc(VU, VU->VF[_Ft_].i.y); }
 static __fi void _vuSUBAz(VURegs* VU) { vuSUBAbc(VU, VU->VF[_Ft_].i.z); }
 static __fi void _vuSUBAw(VURegs* VU) { vuSUBAbc(VU, VU->VF[_Ft_].i.w); }
 
-static __fi float _vuOpMUL(u32 fs, u32 ft)
+static __fi float _vuOpMUL(bool chop, u32 fs, u32 ft)
 {
-	return vuDouble(fs) * vuDouble(ft);
+	return vuMul(chop, vuDouble(fs), vuDouble(ft));
 }
 
 static __fi void _vuMUL(VURegs* VU)
@@ -682,31 +703,33 @@ static __fi void _vuMULAy(VURegs* VU) { vuMULAbc(VU, VU->VF[_Ft_].i.y); }
 static __fi void _vuMULAz(VURegs* VU) { vuMULAbc(VU, VU->VF[_Ft_].i.z); }
 static __fi void _vuMULAw(VURegs* VU) { vuMULAbc(VU, VU->VF[_Ft_].i.w); }
 
-template <float(*Fn)(u32, u32, u32), MACOpDst Dst>
+template <float(*Fn)(bool, u32, u32, u32), MACOpDst Dst>
 static __fi void applyTernaryMACOp(VURegs* VU)
 {
 	VECTOR* dst = _getDst<Dst>(VU);
-	if (_X) { dst->i.x = VU_MACx_UPDATE(VU, Fn(VU->ACC.i.x, VU->VF[_Fs_].i.x, VU->VF[_Ft_].i.x)); } else VU_MACx_CLEAR(VU);
-	if (_Y) { dst->i.y = VU_MACy_UPDATE(VU, Fn(VU->ACC.i.y, VU->VF[_Fs_].i.y, VU->VF[_Ft_].i.y)); } else VU_MACy_CLEAR(VU);
-	if (_Z) { dst->i.z = VU_MACz_UPDATE(VU, Fn(VU->ACC.i.z, VU->VF[_Fs_].i.z, VU->VF[_Ft_].i.z)); } else VU_MACz_CLEAR(VU);
-	if (_W) { dst->i.w = VU_MACw_UPDATE(VU, Fn(VU->ACC.i.w, VU->VF[_Fs_].i.w, VU->VF[_Ft_].i.w)); } else VU_MACw_CLEAR(VU);
+	const bool chop = vuChops(VU);
+	if (_X) { dst->i.x = VU_MACx_UPDATE(VU, Fn(chop, VU->ACC.i.x, VU->VF[_Fs_].i.x, VU->VF[_Ft_].i.x)); } else VU_MACx_CLEAR(VU);
+	if (_Y) { dst->i.y = VU_MACy_UPDATE(VU, Fn(chop, VU->ACC.i.y, VU->VF[_Fs_].i.y, VU->VF[_Ft_].i.y)); } else VU_MACy_CLEAR(VU);
+	if (_Z) { dst->i.z = VU_MACz_UPDATE(VU, Fn(chop, VU->ACC.i.z, VU->VF[_Fs_].i.z, VU->VF[_Ft_].i.z)); } else VU_MACz_CLEAR(VU);
+	if (_W) { dst->i.w = VU_MACw_UPDATE(VU, Fn(chop, VU->ACC.i.w, VU->VF[_Fs_].i.w, VU->VF[_Ft_].i.w)); } else VU_MACw_CLEAR(VU);
 	VU_STAT_UPDATE(VU);
 }
 
-template <float(*Fn)(u32, u32, u32), MACOpDst Dst>
+template <float(*Fn)(bool, u32, u32, u32), MACOpDst Dst>
 static __fi void applyTernaryMACOpBroadcast(VURegs* VU, u32 bc)
 {
 	VECTOR* dst = _getDst<Dst>(VU);
-	if (_X) { dst->i.x = VU_MACx_UPDATE(VU, Fn(VU->ACC.i.x, VU->VF[_Fs_].i.x, bc)); } else VU_MACx_CLEAR(VU);
-	if (_Y) { dst->i.y = VU_MACy_UPDATE(VU, Fn(VU->ACC.i.y, VU->VF[_Fs_].i.y, bc)); } else VU_MACy_CLEAR(VU);
-	if (_Z) { dst->i.z = VU_MACz_UPDATE(VU, Fn(VU->ACC.i.z, VU->VF[_Fs_].i.z, bc)); } else VU_MACz_CLEAR(VU);
-	if (_W) { dst->i.w = VU_MACw_UPDATE(VU, Fn(VU->ACC.i.w, VU->VF[_Fs_].i.w, bc)); } else VU_MACw_CLEAR(VU);
+	const bool chop = vuChops(VU);
+	if (_X) { dst->i.x = VU_MACx_UPDATE(VU, Fn(chop, VU->ACC.i.x, VU->VF[_Fs_].i.x, bc)); } else VU_MACx_CLEAR(VU);
+	if (_Y) { dst->i.y = VU_MACy_UPDATE(VU, Fn(chop, VU->ACC.i.y, VU->VF[_Fs_].i.y, bc)); } else VU_MACy_CLEAR(VU);
+	if (_Z) { dst->i.z = VU_MACz_UPDATE(VU, Fn(chop, VU->ACC.i.z, VU->VF[_Fs_].i.z, bc)); } else VU_MACz_CLEAR(VU);
+	if (_W) { dst->i.w = VU_MACw_UPDATE(VU, Fn(chop, VU->ACC.i.w, VU->VF[_Fs_].i.w, bc)); } else VU_MACw_CLEAR(VU);
 	VU_STAT_UPDATE(VU);
 }
 
-static __fi float _vuOpMADD(u32 acc, u32 fs, u32 ft)
+static __fi float _vuOpMADD(bool chop, u32 acc, u32 fs, u32 ft)
 {
-	return vuDouble(acc) + vuDouble(fs) * vuDouble(ft);
+	return vuAdd(chop, vuDouble(acc), vuMul(chop, vuDouble(fs), vuDouble(ft)));
 }
 
 static __fi void _vuMADD(VURegs* VU)
@@ -743,9 +766,9 @@ static __fi void _vuMADDAy(VURegs* VU) { vuMADDAbc(VU, VU->VF[_Ft_].i.y); }
 static __fi void _vuMADDAz(VURegs* VU) { vuMADDAbc(VU, VU->VF[_Ft_].i.z); }
 static __fi void _vuMADDAw(VURegs* VU) { vuMADDAbc(VU, VU->VF[_Ft_].i.w); }
 
-static __fi float _vuOpMSUB(u32 acc, u32 fs, u32 ft)
+static __fi float _vuOpMSUB(bool chop, u32 acc, u32 fs, u32 ft)
 {
-	return vuDouble(acc) - vuDouble(fs) * vuDouble(ft);
+	return vuSub(chop, vuDouble(acc), vuMul(chop, vuDouble(fs), vuDouble(ft)));
 }
 
 static __fi void _vuMSUB(VURegs* VU)
@@ -843,14 +866,16 @@ static __fi void _vuMINIw(VURegs* VU) { applyMinMaxBroadcast<fp_min>(VU, VU->VF[
 
 static __fi void _vuOPMULA(VURegs* VU)
 {
-	VU->ACC.i.x = VU_MACx_UPDATE(VU, vuDouble(VU->VF[_Fs_].i.y) * vuDouble(VU->VF[_Ft_].i.z));
-	VU->ACC.i.y = VU_MACy_UPDATE(VU, vuDouble(VU->VF[_Fs_].i.z) * vuDouble(VU->VF[_Ft_].i.x));
-	VU->ACC.i.z = VU_MACz_UPDATE(VU, vuDouble(VU->VF[_Fs_].i.x) * vuDouble(VU->VF[_Ft_].i.y));
+	const bool chop = vuChops(VU);
+	VU->ACC.i.x = VU_MACx_UPDATE(VU, vuMul(chop, vuDouble(VU->VF[_Fs_].i.y), vuDouble(VU->VF[_Ft_].i.z)));
+	VU->ACC.i.y = VU_MACy_UPDATE(VU, vuMul(chop, vuDouble(VU->VF[_Fs_].i.z), vuDouble(VU->VF[_Ft_].i.x)));
+	VU->ACC.i.z = VU_MACz_UPDATE(VU, vuMul(chop, vuDouble(VU->VF[_Fs_].i.x), vuDouble(VU->VF[_Ft_].i.y)));
 	VU_STAT_UPDATE(VU);
 }
 
 static __fi void _vuOPMSUB(VURegs* VU)
 {
+	const bool chop = vuChops(VU);
 	VECTOR* dst;
 	float ftx, fty, ftz;
 	float fsx, fsy, fsz;
@@ -866,9 +891,9 @@ static __fi void _vuOPMSUB(VURegs* VU)
 	fsy = vuDouble(VU->VF[_Fs_].i.y);
 	fsz = vuDouble(VU->VF[_Fs_].i.z);
 
-	dst->i.x = VU_MACx_UPDATE(VU, vuDouble(VU->ACC.i.x) - fsy * ftz);
-	dst->i.y = VU_MACy_UPDATE(VU, vuDouble(VU->ACC.i.y) - fsz * ftx);
-	dst->i.z = VU_MACz_UPDATE(VU, vuDouble(VU->ACC.i.z) - fsx * fty);
+	dst->i.x = VU_MACx_UPDATE(VU, vuSub(chop, vuDouble(VU->ACC.i.x), vuMul(chop, fsy, ftz)));
+	dst->i.y = VU_MACy_UPDATE(VU, vuSub(chop, vuDouble(VU->ACC.i.y), vuMul(chop, fsz, ftx)));
+	dst->i.z = VU_MACz_UPDATE(VU, vuSub(chop, vuDouble(VU->ACC.i.z), vuMul(chop, fsx, fty)));
 	VU_STAT_UPDATE(VU);
 }
 
@@ -895,19 +920,28 @@ static __fi void _vuFTOI4 (VURegs* VU) { applyUnaryFunction<floatToInt< 4>>(VU);
 static __fi void _vuFTOI12(VURegs* VU) { applyUnaryFunction<floatToInt<12>>(VU); }
 static __fi void _vuFTOI15(VURegs* VU) { applyUnaryFunction<floatToInt<15>>(VU); }
 
-template <u32 Offset>
+template <u32 Offset, bool Chop>
 static __fi u32 intToFloat(u32 uvalue)
 {
-	float fvalue = static_cast<float>(static_cast<s32>(uvalue));
+	float fvalue = Chop ? ChopZero::FromInt(static_cast<s32>(uvalue)) : static_cast<float>(static_cast<s32>(uvalue));
 	if (Offset)
 		fvalue *= std::bit_cast<float>(0x3f800000 - (Offset << 23));
 	return std::bit_cast<u32>(fvalue);
 }
 
-static __fi void _vuITOF0 (VURegs* VU) { applyUnaryFunction<intToFloat< 0>>(VU); }
-static __fi void _vuITOF4 (VURegs* VU) { applyUnaryFunction<intToFloat< 4>>(VU); }
-static __fi void _vuITOF12(VURegs* VU) { applyUnaryFunction<intToFloat<12>>(VU); }
-static __fi void _vuITOF15(VURegs* VU) { applyUnaryFunction<intToFloat<15>>(VU); }
+template <u32 Offset>
+static __fi void vuITOF(VURegs* VU)
+{
+	if (vuChops(VU))
+		applyUnaryFunction<intToFloat<Offset, true>>(VU);
+	else
+		applyUnaryFunction<intToFloat<Offset, false>>(VU);
+}
+
+static __fi void _vuITOF0(VURegs* VU) { vuITOF<0>(VU); }
+static __fi void _vuITOF4(VURegs* VU) { vuITOF<4>(VU); }
+static __fi void _vuITOF12(VURegs* VU) { vuITOF<12>(VU); }
+static __fi void _vuITOF15(VURegs* VU) { vuITOF<15>(VU); }
 
 static __fi void _vuCLIP(VURegs* VU)
 {
@@ -953,7 +987,7 @@ static __fi void _vuDIV(VURegs* VU)
 	}
 	else
 	{
-		VU->q.F = fs / ft;
+		VU->q.F = vuDiv(vuChops(VU), fs, ft);
 		VU->q.F = vuDouble(VU->q.UL);
 	}
 }
@@ -966,7 +1000,7 @@ static __fi void _vuSQRT(VURegs* VU)
 
 	if (ft < 0.0)
 		VU->statusflag |= 0x10;
-	VU->q.F = sqrt(fabs(ft));
+	VU->q.F = vuSqrt(vuChops(VU), fabs(ft));
 	VU->q.F = vuDouble(VU->q.UL);
 }
 
@@ -1008,8 +1042,8 @@ static __fi void _vuRSQRT(VURegs* VU)
 			VU->statusflag |= 0x10;
 		}
 
-		temp = sqrt(fabs(ft));
-		VU->q.F = fs / temp;
+		temp = vuSqrt(vuChops(VU), fabs(ft));
+		VU->q.F = vuDiv(vuChops(VU), fs, temp);
 		VU->q.F = vuDouble(VU->q.UL);
 	}
 }

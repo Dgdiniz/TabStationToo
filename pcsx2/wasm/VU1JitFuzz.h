@@ -99,7 +99,8 @@ namespace VU1Jit
 		const char* m_label = "";
 	};
 
-	// The fuzzer. spec: "SEED:COUNT[:MODE]" with MODE timing (the default), jit, or both.
+	// The fuzzer. spec: "SEED:COUNT[:MODE]" with MODE timing (the default), jit, both, or, for VU0 on its interpreter and on
+	// its JIT, vu0 and vu0cut (the same with its results cut, as the games with VuAddSubHack need them: ChopZero.h).
 	struct FuzzStatus
 	{
 		std::atomic<int> state{0}; // 0 idle, 1 running, 2 passed, 3 differences found, 4 bad spec or setup failure

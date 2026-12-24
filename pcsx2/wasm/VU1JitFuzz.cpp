@@ -875,6 +875,7 @@ namespace VU1Jit
 			bool timing = true;
 			bool jit = false;
 			bool vu0 = false; // mode vu0: the programs on VU0 (interpreter against WasmVU0)
+			bool cut = false; // mode vu0cut: the same with the results cut, not rounded (VuAddSubHack, ChopZero.h)
 			bool hashes = false; // log a hash of each program's interpreter result (to compare engines and tiers)
 		};
 
@@ -893,7 +894,8 @@ namespace VU1Jit
 			{
 				out->timing = parts[2] == "timing" || parts[2] == "both";
 				out->jit = parts[2] == "jit" || parts[2] == "both";
-				out->vu0 = parts[2] == "vu0";
+				out->cut = parts[2] == "vu0cut";
+				out->vu0 = out->cut || parts[2] == "vu0";
 				if (!out->timing && !out->jit && !out->vu0)
 					return false;
 			}
@@ -917,6 +919,7 @@ namespace VU1Jit
 			{
 				std::memcpy(static_cast<void*>(m_saved_regs.get()), &VU1, sizeof(VURegs));
 				m_saved_vu_thread = EmuConfig.Speedhacks.vuThread;
+				m_saved_add_sub_hack = EmuConfig.Gamefixes.VuAddSubHack;
 				m_saved_running = vu1InterpMTVURunning;
 				m_saved_fbrst = vu1Thread.vuFBRST;
 				m_saved_top = vu1Thread.vifRegs.top;
@@ -930,6 +933,7 @@ namespace VU1Jit
 			{
 				std::memcpy(static_cast<void*>(&VU1), m_saved_regs.get(), sizeof(VURegs));
 				EmuConfig.Speedhacks.vuThread = m_saved_vu_thread;
+				EmuConfig.Gamefixes.VuAddSubHack = m_saved_add_sub_hack;
 				vu1InterpMTVURunning = m_saved_running;
 				vu1Thread.vuFBRST = m_saved_fbrst;
 				vu1Thread.vifRegs.top = m_saved_top;
@@ -947,6 +951,7 @@ namespace VU1Jit
 			u8* m_micro;
 			u8* m_mem;
 			bool m_saved_vu_thread;
+			bool m_saved_add_sub_hack;
 			bool m_saved_running;
 			u32 m_saved_fbrst;
 			u32 m_saved_top;
@@ -1152,6 +1157,7 @@ namespace VU1Jit
 	{
 		FuzzStatus& status = s_fuzz_status;
 		FuzzEnvironment env;
+		EmuConfig.Gamefixes.VuAddSubHack = spec.cut;
 		ProgramGenerator gen(spec.seed);
 		TimingOracle oracle;
 		oracle.SetLabel("(fuzz)");
@@ -1272,7 +1278,7 @@ namespace VU1Jit
 		FuzzSpec spec;
 		if (!ParseFuzzSpec(spec_string, &spec))
 		{
-			Console.Error(fmt::format("VU1 JIT fuzz: bad spec '{}' (use SEED:COUNT[:timing|jit|both[:hashes]])", spec_string));
+			Console.Error(fmt::format("VU1 JIT fuzz: bad spec '{}' (use SEED:COUNT[:timing|jit|both|vu0|vu0cut[:hashes]])", spec_string));
 			s_fuzz_status.state.store(4, std::memory_order_release);
 			return 2;
 		}

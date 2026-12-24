@@ -74,6 +74,7 @@ namespace WasmJit
 		F32x4Gt = 0x44,
 		F32x4Le = 0x45,
 		F32x4Ge = 0x46,
+		F64x2Gt = 0x4a,
 		V128Not = 0x4d,
 		V128And = 0x4e,
 		V128AndNot = 0x4f,
@@ -83,6 +84,8 @@ namespace WasmJit
 		V128AnyTrue = 0x53,
 		V128Load32Lane = 0x56,
 		V128Store32Lane = 0x5a,
+		F32x4DemoteF64x2Zero = 0x5e,
+		F64x2PromoteLowF32x4 = 0x5f,
 		I8x16Bitmask = 0x64,
 		I8x16NarrowI16x8S = 0x65,
 		I8x16Add = 0x6e,
@@ -117,8 +120,11 @@ namespace WasmJit
 		F32x4Max = 0xe9,
 		F32x4PMin = 0xea,
 		F32x4PMax = 0xeb,
+		F64x2Abs = 0xec,
+		F64x2Mul = 0xf2,
 		I32x4TruncSatF32x4S = 0xf8,
 		F32x4ConvertI32x4S = 0xfa,
+		F64x2ConvertLowI32x4S = 0xfe,
 		// No relaxed SIMD: its results may differ between engines and CPUs (relaxed_madd is fused on
 		// FMA hardware), and generated code must match the interpreter bit for bit.
 	};

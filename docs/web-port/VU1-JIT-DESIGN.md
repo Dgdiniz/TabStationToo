@@ -1122,6 +1122,8 @@ then owns its JIT instance).
   everywhere (delay slots included) and execution re-enters at learned entries.
 - Each program runs on the interpreter and on the JIT from the same state, and the contract (§9.1) is
   compared; each JIT optimisation can be switched off, so a difference can be bisected to one.
+- Modes `vu0` and `vu0cut` run the programs on VU0's interpreter and JIT, the second with VU0's results cut
+  as the PS2 cuts them (`ChopZero.h`, `wasm/ChopEmit.h`), which the games with `VuAddSubHack` need.
 - **Both V8 tiers.** Fuzzed programs are fresh and run a few times, so they stay in Liftoff code (the
   spike saw tier-up after 1.5–4 ms of calls). Every volume is also run under `node --no-liftoff`
   (TurboFan only; about 5–10 minutes per 10^6 small programs at 13–18 µs per instruction compiled), so

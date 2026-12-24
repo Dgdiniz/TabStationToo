@@ -4,6 +4,7 @@
 #include "Common.h"
 
 #include "VU1JitEmit.h"
+#include "ChopEmit.h"
 
 #include "MTVU.h"
 #include "VUops.h"
@@ -627,6 +628,34 @@ namespace VU1Jit
 			void St32c(u32 addr, u32 v) { St32(addr, [&] { m_f.i32_const(static_cast<s32>(v)); }); }
 			void Splat(u32 v) { m_f.v128_pooled_i32x4(v, v, v, v); }
 			void Simd(Simd o) { m_f.simd(o); }
+			// VU0 in the games that check its arithmetic bit by bit: results are cut, as the interpreter's are there
+			// (vuChops, VUops.cpp).
+			bool Chops() const { return m_vu == 0 && CHECK_VUADDSUBHACK; }
+			u32 ChopLocal(u32 i)
+			{
+				if (!m_chop[i])
+					m_chop[i] = m_f.local(ValType::V128);
+				return m_chop[i];
+			}
+			// dst = a * b, a + b or a - b, as the VU this is for has them.
+			void MulTo(u32 dst, u32 a, u32 b)
+			{
+				if (Chops())
+					return ChopEmit::Mul(m_f, a, b, dst, ChopLocal(0), ChopLocal(1));
+				m_f.local_get(a);
+				m_f.local_get(b);
+				Simd(Simd::F32x4Mul);
+				m_f.local_set(dst);
+			}
+			void AddTo(u32 dst, u32 a, u32 b, bool subtract)
+			{
+				if (Chops())
+					return ChopEmit::Add(m_f, a, b, subtract, dst, ChopLocal(0), ChopLocal(1));
+				m_f.local_get(a);
+				m_f.local_get(b);
+				Simd(subtract ? Simd::F32x4Sub : Simd::F32x4Add);
+				m_f.local_set(dst);
+			}
 			static u32 DestMask(u32 dest, u32 lane) { return (dest & (8 >> lane)) ? 0xffffffffu : 0; }
 			void DestConst(u32 dest)
 			{
@@ -951,6 +980,7 @@ namespace VU1Jit
 			u32 m_type_run;
 			u32 m_h_kick, m_h_upper, m_h_lower;
 			u32 m_v[8];
+			u32 m_chop[4] = {}; // ChopLocal
 			u32 m_i[6];
 			u32 m_hs, m_hn, m_hc_old, m_hc_new; // the upper/lower hazard copies
 			u32 m_dx, m_de; // ScalarDouble
@@ -1700,7 +1730,14 @@ namespace VU1Jit
 					const u32 off = (p.ins.up == U::ITOF0) ? 0 : (p.ins.up == U::ITOF4) ? 4 : (p.ins.up == U::ITOF12) ? 12 : 15;
 					const u32 r = m_v[1];
 					VF(fs);
-					Simd(Simd::F32x4ConvertI32x4S);
+					if (Chops())
+					{
+						m_f.local_set(m_v[0]);
+						ChopEmit::FromInts(m_f, m_v[0], r, ChopLocal(0), ChopLocal(1));
+						m_f.local_get(r);
+					}
+					else
+						Simd(Simd::F32x4ConvertI32x4S);
 					if (off)
 					{
 						Splat(0x3f800000u - (off << 23));
@@ -1864,20 +1901,35 @@ namespace VU1Jit
 					ClampedVF(fs, 0xE, a);
 					ClampedVF(ft, 0xE, b);
 					if (sub)
-					{
 						ClampedVF(ACC_INDEX, 0xE, c);
-						m_f.local_get(c);
+					if (Chops())
+					{
+						const u32 product = sub ? ChopLocal(2) : r;
+						m_f.local_get(a);
+						m_f.shuffle1(yzx, a);
+						m_f.local_set(a);
+						m_f.local_get(b);
+						m_f.shuffle1(zxy, b);
+						m_f.local_set(b);
+						MulTo(product, a, b);
+						if (sub)
+							AddTo(r, c, product, true);
 					}
-					m_f.local_get(a);
-					m_f.local_get(a);
-					m_f.shuffle(yzx);
-					m_f.local_get(b);
-					m_f.local_get(b);
-					m_f.shuffle(zxy);
-					Simd(Simd::F32x4Mul);
-					if (sub)
-						Simd(Simd::F32x4Sub);
-					m_f.local_set(r);
+					else
+					{
+						if (sub)
+							m_f.local_get(c);
+						m_f.local_get(a);
+						m_f.local_get(a);
+						m_f.shuffle(yzx);
+						m_f.local_get(b);
+						m_f.local_get(b);
+						m_f.shuffle(zxy);
+						Simd(Simd::F32x4Mul);
+						if (sub)
+							Simd(Simd::F32x4Sub);
+						m_f.local_set(r);
+					}
 					// Lazily (see m_pr): the raw x, y and z with the previous raw w, MAC's w bits and the bits above 16
 					// kept explicit, and the status of those w bits explicit.
 					m_f.local_get(r);
@@ -1941,19 +1993,25 @@ namespace VU1Jit
 			if (k == MADD || k == MSUB)
 			{
 				ClampedVF(ACC_INDEX, dest, c);
-				m_f.local_get(c);
-				m_f.local_get(a);
-				m_f.local_get(b);
-				Simd(Simd::F32x4Mul);
-				Simd(k == MADD ? Simd::F32x4Add : Simd::F32x4Sub);
+				if (Chops())
+				{
+					MulTo(ChopLocal(2), a, b);
+					AddTo(r, c, ChopLocal(2), k == MSUB);
+				}
+				else
+				{
+					m_f.local_get(c);
+					m_f.local_get(a);
+					m_f.local_get(b);
+					Simd(Simd::F32x4Mul);
+					Simd(k == MADD ? Simd::F32x4Add : Simd::F32x4Sub);
+					m_f.local_set(r);
+				}
 			}
+			else if (k == MUL)
+				MulTo(r, a, b);
 			else
-			{
-				m_f.local_get(a);
-				m_f.local_get(b);
-				Simd(k == ADD ? Simd::F32x4Add : k == SUB ? Simd::F32x4Sub : Simd::F32x4Mul);
-			}
-			m_f.local_set(r);
+				AddTo(r, a, b, k == SUB);
 			Flags(r, dest);
 			if (acc || fd != 0) // fd 0 writes RDzero, which nothing reads
 			{
@@ -2182,6 +2240,11 @@ namespace VU1Jit
 				case L::SQRT:
 				case L::RSQRT:
 				{
+					if (Chops())
+					{
+						HelperLower(p, delta); // cut in double precision
+						return true;
+					}
 					// _vuDIV, _vuSQRT, _vuRSQRT (VUops.cpp:934-1015): vuDouble'd operands (zero for exponent 0, so
 					// "== 0.0" is an exponent test), the pending status's D and I bits, q through vuDouble. Never
 					// m_i[4] or m_i[5]: this may be a branch's delay slot.

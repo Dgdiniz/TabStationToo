@@ -502,7 +502,7 @@ static bool ParseCommandLineArgs(int argc, char* argv[])
 								 "  -jit-compile-stats prints, every VSYNCS vsyncs and at the end, the JITs' compile time: the total and\n"
 								 "         the largest in one vsync, for the EE and IOP JITs (EE thread) and for all JITs.\n");
 #ifdef __EMSCRIPTEN__
-			std::fprintf(stderr, "         [-vu1jit-fuzz SEED:COUNT[:timing|jit|both[:hashes]]] [-vu1jit-oracle] [-vu1jit-lockstep] [-vu0jit-lockstep] [-vu0jit-slices 0|1]\n"
+			std::fprintf(stderr, "         [-vu1jit-fuzz SEED:COUNT[:timing|jit|both|vu0|vu0cut[:hashes]]] [-vu1jit-oracle] [-vu1jit-lockstep] [-vu0jit-lockstep] [-vu0jit-slices 0|1]\n"
 								 "         [-vu1jit-stats FILE] [-mtvu-sync]\n");
 #endif
 			std::fprintf(stderr, "  With no disc image the BIOS boots to its menu. -frames 0 runs until stopped.\n");
@@ -528,7 +528,8 @@ static bool ParseCommandLineArgs(int argc, char* argv[])
 #ifdef __EMSCRIPTEN__
 			std::fprintf(stderr, "  VU1 JIT (WebAssembly; on by default, off with -set EmuCore/CPU/Recompiler/EnableVU1=false):\n"
 								 "  -vu1jit-fuzz runs random VU1 programs without a BIOS or a VM and exits: 'timing' checks the\n"
-								 "         timing model at every instruction, 'jit' compares the interpreter and the JIT, 'both' does both.\n"
+								 "         timing model at every instruction, 'jit' compares the interpreter and the JIT, 'both' does both;\n"
+								 "         'vu0' and 'vu0cut' compare VU0's, the second with its results cut (VuAddSubHack).\n"
 								 "  -vu1jit-oracle checks the timing model at every VU1 instruction the JIT's dispatcher runs.\n"
 								 "  -vu1jit-lockstep runs every VU1 program on the JIT and on the interpreter and compares them.\n"
 								 "  -vu0jit-lockstep does the same for VU0 micro programs (the VU0 JIT is on by default, off with EnableVU0=false).\n"

@@ -43,6 +43,7 @@
 #include "VUmicro.h"
 #include "R3000A.h"
 
+#include "wasm/ChopEmit.h"
 #include "wasm/CodeWrites.h"
 #include "wasm/EEJit.h"
 #include "wasm/JitHeat.h"
@@ -2645,7 +2646,7 @@ namespace
 		// _vu0WaitMicro() in VU0.cpp): generated code handles only the case where it is not (VPU_STAT bit 0
 		// clear, where those calls do nothing) and calls the interpreter's function otherwise. The FMAC ops follow
 		// the VU1 JIT's (VU1JitEmit.cpp, Upper(), Clamp(), Flags()), which match VUops.cpp bit for bit, then
-		// SYNCMSFLAGS() (VUops.cpp).
+		// SYNCMSFLAGS() (VUops.cpp). As there, results are cut in the games with VuAddSubHack (vuChops).
 
 		u32 VLocal(int i)
 		{
@@ -2996,7 +2997,14 @@ namespace
 					}
 					else if (o.type == C2::ITOF)
 					{
-						SimdOp(S::F32x4ConvertI32x4S);
+						if (CHECK_VUADDSUBHACK)
+						{
+							f.local_set(VLocal(0));
+							ChopEmit::FromInts(f, VLocal(0), r, VLocal(5), VLocal(6));
+							f.local_get(r);
+						}
+						else
+							SimdOp(S::F32x4ConvertI32x4S);
 						if (o.sub)
 						{
 							Splat(0x3f800000u - (o.sub << 23));
@@ -3061,19 +3069,35 @@ namespace
 						LdV(Addr(&VU0.ACC));
 						f.local_set(c);
 						Clamp(c);
-						f.local_get(c);
-						f.local_get(a);
-						f.local_get(b);
-						SimdOp(S::F32x4Mul);
-						SimdOp(o.k == FMADD ? S::F32x4Add : S::F32x4Sub);
+						if (CHECK_VUADDSUBHACK)
+						{
+							ChopEmit::Mul(f, a, b, VLocal(7), VLocal(5), VLocal(6));
+							ChopEmit::Add(f, c, VLocal(7), o.k == FMSUB, r, VLocal(5), VLocal(6));
+						}
+						else
+						{
+							f.local_get(c);
+							f.local_get(a);
+							f.local_get(b);
+							SimdOp(S::F32x4Mul);
+							SimdOp(o.k == FMADD ? S::F32x4Add : S::F32x4Sub);
+							f.local_set(r);
+						}
+					}
+					else if (CHECK_VUADDSUBHACK)
+					{
+						if (o.k == FMUL)
+							ChopEmit::Mul(f, a, b, r, VLocal(5), VLocal(6));
+						else
+							ChopEmit::Add(f, a, b, o.k == FSUB, r, VLocal(5), VLocal(6));
 					}
 					else
 					{
 						f.local_get(a);
 						f.local_get(b);
 						SimdOp(o.k == FADD ? S::F32x4Add : o.k == FSUB ? S::F32x4Sub : S::F32x4Mul);
+						f.local_set(r);
 					}
-					f.local_set(r);
 					Flags(r, dest);
 					if (o.acc || fd != 0) // fd 0 writes RDzero, which nothing reads
 					{
