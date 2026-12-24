@@ -2314,11 +2314,12 @@ EMSCRIPTEN_KEEPALIVE void pcsx2web_set_crisp(int crisp)
 	s_crisp_request.store(crisp ? 1 : 0, std::memory_order_release);
 }
 
-/// The internal resolution: 1 (native, as the PS2 draws) or 2 (twice the lines), applied at the next vsync or boot.
-/// Other values are ignored.
+/// The internal resolution: 1 (native, as the PS2 draws) up to 4 (four times the lines), applied at the next vsync
+/// or boot. Other values are ignored. The GS still clamps it to the adapter's largest texture and to its memory
+/// budget (GSClampUpscaleMultiplier).
 EMSCRIPTEN_KEEPALIVE void pcsx2web_set_upscale(int multiplier)
 {
-	if (multiplier == 1 || multiplier == 2)
+	if (multiplier >= 1 && multiplier <= 4)
 		s_upscale_request.store(multiplier, std::memory_order_release);
 }
 
