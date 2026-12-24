@@ -189,11 +189,12 @@ GSDeviceWebGPU::UtilityPipelineKey GSDeviceWebGPU::MakeKey(UtilityModule module,
 	return key;
 }
 
-GSDeviceWebGPU::UtilityPipelineKey GSDeviceWebGPU::ConvertPipelineKey(ShaderConvertSelector shader, WGPUTextureFormat format)
+GSDeviceWebGPU::UtilityPipelineKey GSDeviceWebGPU::ConvertPipelineKey(ShaderConvertSelector shader, WGPUTextureFormat format, bool unfilterable_source)
 {
 	// Depth outputs write frag_depth into a depth attachment (the "_ds" entry points), DATM writes the
 	// stencil only (§8.4); format is then the depth-stencil format.
-	const TexLayout layout = shader.Float32Input() ? TexLayout::Unfilterable : TexLayout::Float;
+	// unfilterable_source: the texture read is one the browser does not filter (DoStretchRect()).
+	const TexLayout layout = (shader.Float32Input() || unfilterable_source) ? TexLayout::Unfilterable : TexLayout::Float;
 	if (shader.StencilOutput())
 		return MakeKey(MODULE_CONVERT, shader.EntryPoint(), WGPUTextureFormat_Undefined, layout, 0, BLEND_NONE, 0, format,
 			DS_WRITE_STENCIL);
@@ -202,7 +203,7 @@ GSDeviceWebGPU::UtilityPipelineKey GSDeviceWebGPU::ConvertPipelineKey(ShaderConv
 			0, BLEND_NONE, 0, format, DS_WRITE_DEPTH);
 
 	return MakeKey(MODULE_CONVERT, shader.EntryPoint(), format,
-		shader.Float32Input() ? TexLayout::Unfilterable : TexLayout::Float, shader.Mask(), BLEND_NONE,
+		layout, shader.Mask(), BLEND_NONE,
 		(shader.SupportsBilinear() && shader.Biln()) ? 1 : 0);
 }
 
@@ -1825,7 +1826,14 @@ void GSDeviceWebGPU::DoStretchRect(GSTexture* sTex, const GSVector4& sRect, GSTe
 	// Callers name depth-like shaders without the depth-output flag; a depth target means frag_depth.
 	if (d->IsDepthStencil() && shader.Float32Output())
 		shader = shader.SetDepthOutput(true);
-	const UtilityPipelineKey key = ConvertPipelineKey(shader, d->GetNativeFormat());
+	// PlayAgain: a colour clip target is RGBA16Unorm where the device has it (texture-formats-tier1), and Chrome
+	// samples that format as unfilterable-float only. Bound as a filterable texture (the colour clip resolve), the
+	// bind group was invalid and so was the frame's whole command buffer: God of War II in play was black
+	// ("None of the supported sample types (UnfilterableFloat) of [Texture ... RGBA16Unorm] match the expected
+	// sample types (Float)", 2026-11-19). Such a source is read through the unfilterable layout, unfiltered, as
+	// the resolve asks anyway.
+	const bool unfilterable_source = static_cast<GSTextureWebGPU*>(sTex)->GetNativeFormat() == WGPUTextureFormat_RGBA16Unorm;
+	const UtilityPipelineKey key = ConvertPipelineKey(shader, d->GetNativeFormat(), unfilterable_source);
 	if (d->IsDepthStencil() != (shader.DepthOutput() || shader.StencilOutput()))
 	{
 		static bool warned = false;
@@ -1838,7 +1846,7 @@ void GSDeviceWebGPU::DoStretchRect(GSTexture* sTex, const GSVector4& sRect, GSTe
 	}
 
 	filter = shader.SupportsBilinear() ? Nearest : filter; // no HW bilinear when the shader filters
-	const BindGroupKind kind = shader.Float32Input() ? BindGroupKind::Unfilterable :
+	const BindGroupKind kind = (shader.Float32Input() || unfilterable_source) ? BindGroupKind::Unfilterable :
 							   (filter == Biln) ? BindGroupKind::Linear : BindGroupKind::Point;
 	DoUtilityStretchRect(static_cast<GSTextureWebGPU*>(sTex), sRect, d, dRect, GetUtilityPipeline(key), kind,
 		shader.Mask() == 0xf);
