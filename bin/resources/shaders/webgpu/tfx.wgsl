@@ -322,7 +322,10 @@ struct PSConstants
 	_pad0_cb1: f32,
 	_pad1_cb1: f32,
 	LineCovScale: f32,
-	_pad2_cb1: f32,
+	// PlayAgain: 1 when Texture is a single-channel index texture (R8Unorm). Vulkan swizzles such a view so the
+	// index reads as alpha; WebGPU has no swizzle, and alpha read 1: every index was 255 (Most Wanted's sun glare
+	// through its target palette was missing, 2026-11-22). Set by GSDeviceWebGPU::RenderHW.
+	IndexInRed: f32,
 	_pad3_cb1: f32,
 	_pad4_cb1: f32,
 };
@@ -664,10 +667,12 @@ fn sample_4_index(uv: vec4f) -> vec4u
 {
 	var c: vec4f;
 
-	c.x = sample_c(uv.xy).a;
-	c.y = sample_c(uv.zy).a;
-	c.z = sample_c(uv.xw).a;
-	c.w = sample_c(uv.zw).a;
+	let s0 = sample_c(uv.xy);
+	let s1 = sample_c(uv.zy);
+	let s2 = sample_c(uv.xw);
+	let s3 = sample_c(uv.zw);
+	// PlayAgain: the index is in red for a single-channel texture (see PSConstants.IndexInRed).
+	c = select(vec4f(s0.a, s1.a, s2.a, s3.a), vec4f(s0.r, s1.r, s2.r, s3.r), ps_cb.IndexInRed != 0.0f);
 
 	// Denormalize value
 

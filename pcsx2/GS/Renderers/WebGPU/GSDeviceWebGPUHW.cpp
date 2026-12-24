@@ -1535,6 +1535,9 @@ void GSDeviceWebGPU::RenderHW(GSHWDrawConfig& config)
 		m_uniform_buffer.CommitMemory(VS_CB_SLOT);
 		m_vs_cb_cache = config.cb_vs;
 	}
+	// PlayAgain: a single-channel index texture carries its index in red here (no view swizzle in WebGPU; Vulkan
+	// maps it to alpha). The shader reads the right channel by this constant (tfx.wgsl, PSConstants.IndexInRed).
+	config.cb_ps._pad0 = (config.tex && static_cast<GSTextureWebGPU*>(config.tex)->GetNativeFormat() == WGPUTextureFormat_R8Unorm) ? 1.0f : 0.0f;
 	auto upload_ps_cb = [&]() {
 		if (m_ps_cb_offset != UINT32_MAX && m_ps_cb_cache == config.cb_ps)
 			return;
