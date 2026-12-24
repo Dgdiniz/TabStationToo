@@ -111,6 +111,15 @@ void GSTextureCache::RemoveAll(bool sources, bool targets, bool hash_cache)
 		m_hash_cache_memory_usage = 0;
 		m_hash_cache_replacement_memory_usage = 0;
 	}
+
+	if (sources && targets && hash_cache)
+	{
+		// The buffers that games read through are the device's, and this is also called to go on with another device,
+		// after the one in use was lost. A copy into a buffer of the old one fails, with all that was recorded beside it.
+		m_color_download_texture.reset();
+		m_uint16_download_texture.reset();
+		m_uint32_download_texture.reset();
+	}
 }
 
 bool GSTextureCache::FullRectDirty(Target* target, u32 rgba_mask)

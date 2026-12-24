@@ -556,6 +556,16 @@ void GSvsync(u32 field, bool registers_written)
 	// get cleared in HW VSync, and may be needed for a buffered draw (FFX FMVs).
 	g_gs_renderer->Flush(GSState::VSYNC);
 	g_gs_renderer->VSync(field, registers_written, g_gs_renderer->IsIdleFrame());
+
+#ifdef __EMSCRIPTEN__
+	// A GPU given up for good (GSRenderer::BeginPresentFrame) leaves the hardware renderer on the null device, where it
+	// draws nothing. The software one goes on, from what the GS's memory holds.
+	if (GSCurrentRenderer == GSRendererType::WebGPU && g_gs_device->GetRenderAPI() != RenderAPI::WebGPU &&
+		!GSreopen(false, true, GSRendererType::SW, std::nullopt))
+	{
+		pxFailRel("Failed to go on with the software renderer");
+	}
+#endif
 }
 
 int GSfreeze(FreezeAction mode, freezeData* data)
