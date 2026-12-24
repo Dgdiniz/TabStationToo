@@ -1326,6 +1326,7 @@ void GSDeviceWebGPU::ExecuteCommandBuffer(const char* reason)
 		RemapStagingBuffers(m_encoder_serial);
 	}
 	m_encoder_serial++;
+	m_draws_recorded = 0;
 
 	// Objects the submitted encoder used can go now; WebGPU keeps what submitted work still needs.
 	for (WGPUTexture t : m_pending_destroy_textures)

@@ -102,6 +102,9 @@ public:
 	void EndRenderPass();
 	/// Submits the commands recorded so far (uploads the stream buffers first).
 	void ExecuteCommandBuffer(const char* reason);
+	/// A readback waits until the GPU has done all the work before it. While a game makes them, that work is submitted
+	/// in small parts as it is recorded, and the GPU has done most of it by then.
+	void NoteReadback() { m_early_submits = EARLY_SUBMITS; }
 
 	void CommitClear(GSTextureWebGPU* tex);
 	/// Records an upload of rows at the 256-byte copy pitch into the encoder ("late" upload).
@@ -391,6 +394,10 @@ private:
 	WGPURenderPassEncoder m_pass = nullptr;
 	bool m_pass_is_present = false;
 	u64 m_encoder_serial = 1;
+	static constexpr u32 EARLY_SUBMITS = 512; ///< how many early submits a readback asks for (a frame makes up to 200)
+	static constexpr u32 EARLY_SUBMIT_DRAWS = 16;
+	u32 m_early_submits = 0;
+	u32 m_draws_recorded = 0; ///< draws since the last submit
 	GSTextureWebGPU* m_pass_rt = nullptr;
 	GSVector2i m_pass_size = GSVector2i(0, 0);
 	WGPURenderPipeline m_pass_pipeline = nullptr;

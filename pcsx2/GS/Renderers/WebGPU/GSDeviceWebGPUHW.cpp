@@ -1501,6 +1501,12 @@ void GSDeviceWebGPU::RenderHW(GSHWDrawConfig& config)
 			   (index_bytes == 0 || m_index_buffer.ReserveMemory(index_bytes, 4)) &&
 			   m_uniform_buffer.ReserveMemory(VS_CB_SLOT + 2 * PS_CB_SLOT + CS_PARAMS_SLOT, UNIFORM_SLOT);
 	};
+	m_draws_recorded++;
+	if (m_early_submits != 0 && m_draws_recorded > EARLY_SUBMIT_DRAWS && (!m_pass || m_pass_rt != draw_rt || m_pass_ds != draw_ds))
+	{
+		m_early_submits--;
+		ExecuteCommandBuffer("ahead of a readback");
+	}
 	if (!reserve())
 	{
 		ExecuteCommandBuffer("stream buffers full (HW draw)");

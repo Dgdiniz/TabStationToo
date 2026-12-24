@@ -324,6 +324,7 @@ void GSDownloadTextureWebGPU::Flush()
 	GSDeviceWebGPU* const dev = GSDeviceWebGPU::GetInstance();
 	if (m_copy_serial == dev->GetEncoderSerial())
 		dev->ExecuteCommandBuffer("readback");
+	dev->NoteReadback();
 
 	using MapRequest = WebGPUHost::RequestResult<WGPUMapAsyncStatus>;
 	MapRequest* const req = new MapRequest();
