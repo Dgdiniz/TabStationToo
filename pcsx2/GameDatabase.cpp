@@ -380,6 +380,7 @@ static const char* s_gs_hw_fix_names[] = {
 	"targetPageRearranging",
 	"PCRTCOffsets",
 	"PCRTCOverscan",
+	"lateReadbacks",
 	"trilinearFiltering",
 	"skipDrawStart",
 	"skipDrawEnd",
@@ -433,6 +434,7 @@ bool GameDatabaseSchema::isUserHackHWFix(GSHWFixId id)
 		case GSHWFixId::RecommendedBlendingLevel:
 		case GSHWFixId::PCRTCOffsets:
 		case GSHWFixId::PCRTCOverscan:
+		case GSHWFixId::LateReadbacks:
 		case GSHWFixId::GetSkipCount:
 		case GSHWFixId::BeforeDraw:
 		case GSHWFixId::MoveHandler:
@@ -637,6 +639,9 @@ bool GameDatabaseSchema::GameEntry::configMatchesHWFix(const Pcsx2Config::GSOpti
 		case GSHWFixId::PCRTCOverscan:
 			return (static_cast<int>(config.PCRTCOverscan) == value);
 
+		case GSHWFixId::LateReadbacks:
+			return (static_cast<int>(config.LateReadbacks) == value);
+
 		case GSHWFixId::Mipmap:
 			return (static_cast<int>(config.HWMipmap) == value);
 
@@ -815,6 +820,10 @@ void GameDatabaseSchema::GameEntry::applyGSHardwareFixes(Pcsx2Config::GSOptions&
 
 			case GSHWFixId::PCRTCOverscan:
 				config.PCRTCOverscan = (value > 0);
+				break;
+
+			case GSHWFixId::LateReadbacks:
+				config.LateReadbacks = (value > 0);
 				break;
 
 			case GSHWFixId::Mipmap:

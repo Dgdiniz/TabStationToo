@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#include "Counters.h"
 #include "GS.h"
 #include "Gif_Unit.h"
 #include "MTGS.h"
@@ -291,6 +292,75 @@ void MTGS::PostVsyncStart(bool registers_written)
 	s_sem_Vsync.Wait();
 }
 
+#ifdef __EMSCRIPTEN__
+// A game may read back what the card drew, the same place in every frame (whether something stands before a lamp, to
+// draw its glare or not). The EE then waits until the card has drawn all that was asked for, and through WebGPU that
+// is most of a frame. With LateReadbacks it goes on with what the place held at the read before, while the GS thread
+// makes this read, for the next one.
+namespace
+{
+	struct LateRead
+	{
+		static constexpr u32 MAX_QWC = 1024;
+		static constexpr uint MAX_FRAMES = 8; // a place not read for longer is read as it is
+
+		u64 place[3] = {}; // BITBLTBUF, TRXPOS, TRXREG
+		u32 qwc = 0;
+		uint last_frame = 0;
+		u32 asked = 0; // reads asked of the GS thread, and made by it
+		std::atomic<u32> made{0};
+		alignas(16) u8 data[2][MAX_QWC * 16];
+	};
+	LateRead s_late_reads[16];
+} // namespace
+
+static bool ReadLate(u8* mem, u32 qwc)
+{
+	// A transfer read in pieces is read as it is, but for its last piece: two pieces of a size would be one place here.
+	if (qwc != vif1.GSLastDownloadSize || qwc > LateRead::MAX_QWC)
+		return false;
+
+	const u64 place[3] = {vif1.BITBLTBUF._u64, vif1.TRXPOS._u64, vif1.TRXREG._u64};
+	LateRead* read = nullptr;
+	LateRead* oldest = &s_late_reads[0];
+	for (LateRead& r : s_late_reads)
+	{
+		if (r.qwc == qwc && std::memcmp(r.place, place, sizeof(place)) == 0)
+		{
+			read = &r;
+			break;
+		}
+		if (g_FrameCount - r.last_frame > g_FrameCount - oldest->last_frame)
+			oldest = &r;
+	}
+	const bool again = read && g_FrameCount - read->last_frame <= LateRead::MAX_FRAMES;
+	if (!read)
+		read = oldest;
+	if (read->made.load(std::memory_order_acquire) != read->asked)
+		MTGS::WaitGS(false, false, false);
+
+	if (again)
+	{
+		std::memcpy(mem, read->data[(read->asked - 1) & 1], qwc * 16);
+		MTGS::SendPointerPacket(MTGS::Command::InitAndReadFIFO, qwc, read->data[read->asked & 1]);
+		read->asked++;
+		MTGS::RunOnGSThread([read, n = read->asked]() { read->made.store(n, std::memory_order_release); });
+	}
+	else
+	{
+		MTGS::SendPointerPacket(MTGS::Command::InitAndReadFIFO, qwc, mem);
+		MTGS::WaitGS(false, false, false);
+		std::memcpy(read->data[0], mem, qwc * 16);
+		std::memcpy(read->place, place, sizeof(place));
+		read->qwc = qwc;
+		read->asked = 1;
+		read->made.store(1, std::memory_order_release);
+	}
+	read->last_frame = g_FrameCount;
+	return true;
+}
+#endif
+
 void MTGS::InitAndReadFIFO(u8* mem, u32 qwc)
 {
 	if (EmuConfig.GS.HWDownloadMode >= GSHardwareDownloadMode::Unsynchronized && GSIsHardwareRenderer())
@@ -305,6 +375,14 @@ void MTGS::InitAndReadFIFO(u8* mem, u32 qwc)
 
 		return;
 	}
+
+#ifdef __EMSCRIPTEN__
+	if (EmuConfig.GS.LateReadbacks && GSIsHardwareRenderer() && ReadLate(mem, qwc))
+	{
+		CodeWrites::Note(mem, qwc * 16);
+		return;
+	}
+#endif
 
 	SendPointerPacket(Command::InitAndReadFIFO, qwc, mem);
 	WaitGS(false, false, false);

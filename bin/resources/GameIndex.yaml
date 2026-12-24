@@ -2436,6 +2436,7 @@ SCAJ-20177:
     nativeScaling: 2 # Fixes depth of field effects and bloom.
     roundSprite: 1 # Fixes lines in transitions.
     autoFlush: 2 # Fixes shadow rendering in certain scenarios when using DirectX.
+    lateReadbacks: 1 # Whether a lamp is hidden is read back in every frame.
 SCAJ-20178:
   name: "Ape Escape - Million Monkeys"
   region: "NTSC-Unk"
@@ -2566,6 +2567,7 @@ SCAJ-20197:
     nativeScaling: 2 # Fixes depth of field effects and bloom.
     roundSprite: 1 # Fixes lines in transitions.
     autoFlush: 2 # Fixes shadow rendering in certain scenarios when using DirectX.
+    lateReadbacks: 1 # Whether a lamp is hidden is read back in every frame.
 SCAJ-20198:
   name: "Everybody's Tennis [PlayStation2 the Best]"
   region: "NTSC-Unk"
@@ -7854,6 +7856,7 @@ SCKA-20079:
     nativeScaling: 2 # Fixes depth of field effects and bloom.
     roundSprite: 1 # Fixes lines in transitions.
     autoFlush: 2 # Fixes shadow rendering in certain scenarios when using DirectX.
+    lateReadbacks: 1 # Whether a lamp is hidden is read back in every frame.
 SCKA-20081:
   name: "철권 5 [PlayStation 2 BigHit Series]"
   name-en: "Tekken 5 [PlayStation 2 BigHit Series]"
@@ -27447,6 +27450,7 @@ SLES-54644:
     nativeScaling: 2 # Fixes depth of field effects and bloom.
     roundSprite: 1 # Fixes lines in transitions.
     autoFlush: 2 # Fixes shadow rendering in certain scenarios when using DirectX.
+    lateReadbacks: 1 # Whether a lamp is hidden is read back in every frame.
 SLES-54645:
   name: "Valkyrie Profile 2 - Silmeria"
   region: "PAL-F"
@@ -27458,6 +27462,7 @@ SLES-54645:
     nativeScaling: 2 # Fixes depth of field effects and bloom.
     roundSprite: 1 # Fixes lines in transitions.
     autoFlush: 2 # Fixes shadow rendering in certain scenarios when using DirectX.
+    lateReadbacks: 1 # Whether a lamp is hidden is read back in every frame.
 SLES-54646:
   name: "Valkyrie Profile 2 - Silmeria"
   region: "PAL-G"
@@ -27470,6 +27475,7 @@ SLES-54646:
     nativeScaling: 2 # Fixes depth of field effects and bloom.
     roundSprite: 1 # Fixes lines in transitions.
     autoFlush: 2 # Fixes shadow rendering in certain scenarios when using DirectX.
+    lateReadbacks: 1 # Whether a lamp is hidden is read back in every frame.
 SLES-54647:
   name: "Valkyrie Profile 2 - Silmeria"
   region: "PAL-I"
@@ -27482,6 +27488,7 @@ SLES-54647:
     nativeScaling: 2 # Fixes depth of field effects and bloom.
     roundSprite: 1 # Fixes lines in transitions.
     autoFlush: 2 # Fixes shadow rendering in certain scenarios when using DirectX.
+    lateReadbacks: 1 # Whether a lamp is hidden is read back in every frame.
 SLES-54648:
   name: "Valkyrie Profile 2 - Silmeria"
   region: "PAL-S"
@@ -27493,6 +27500,7 @@ SLES-54648:
     nativeScaling: 2 # Fixes depth of field effects and bloom.
     roundSprite: 1 # Fixes lines in transitions.
     autoFlush: 2 # Fixes shadow rendering in certain scenarios when using DirectX.
+    lateReadbacks: 1 # Whether a lamp is hidden is read back in every frame.
 SLES-54653:
   name: "Freak Out - Extreme Freeride"
   region: "PAL-M5"
@@ -49813,6 +49821,7 @@ SLPM-66419:
     nativeScaling: 2 # Fixes depth of field effects and bloom.
     roundSprite: 1 # Fixes lines in transitions.
     autoFlush: 2 # Fixes shadow rendering in certain scenarios when using DirectX.
+    lateReadbacks: 1 # Whether a lamp is hidden is read back in every frame.
 SLPM-66420:
   name: "フロントミッション4 [Ultimate Hits]"
   name-sort: "ふろんとみっしょん4 [Ultimate Hits]"
@@ -52145,6 +52154,7 @@ SLPM-66782:
     nativeScaling: 2 # Fixes depth of field effects and bloom.
     roundSprite: 1 # Fixes lines in transitions.
     autoFlush: 2 # Fixes shadow rendering in certain scenarios when using DirectX.
+    lateReadbacks: 1 # Whether a lamp is hidden is read back in every frame.
 SLPM-66783:
   name: "アイドル雀士 スーチーパイⅣ 「完全限定版・コレクターズエディション」"
   name-sort: "あいどるじゃんし すーちーぱい4 [かんぜんげんていばん・これくたーずえでぃしょん]"
@@ -72701,6 +72711,7 @@ SLUS-21452:
     nativeScaling: 2 # Fixes depth of field effects and bloom.
     roundSprite: 1 # Fixes lines in transitions.
     autoFlush: 2 # Fixes shadow rendering in certain scenarios when using DirectX.
+    lateReadbacks: 1 # Whether a lamp is hidden is read back in every frame.
 SLUS-21453:
   name: "Walt Disney Pictures Presents Meet the Robinsons"
   region: "NTSC-U"

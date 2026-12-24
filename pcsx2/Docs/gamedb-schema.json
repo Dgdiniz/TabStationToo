@@ -229,6 +229,11 @@
               "minimum": 0,
               "maximum": 1
             },
+            "lateReadbacks": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            },
             "mipmap": {
               "type": "integer",
               "minimum": 0,

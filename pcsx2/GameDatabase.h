@@ -65,6 +65,7 @@ namespace GameDatabaseSchema
 		TargetPageRearranging,
 		PCRTCOffsets,
 		PCRTCOverscan,
+		LateReadbacks,
 
 		// integer settings
 		TrilinearFiltering,
