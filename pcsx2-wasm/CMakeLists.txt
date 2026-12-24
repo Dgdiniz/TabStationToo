@@ -56,6 +56,9 @@ set(PCSX2_WASM_EXPORTS
 	_pcsx2web_boot
 	_pcsx2web_stop
 	_pcsx2web_state
+	_pcsx2web_set_paused
+	_pcsx2web_paused
+	_pcsx2web_reset
 	_pcsx2web_speed
 	_pcsx2web_vps
 	_pcsx2web_thread_usage

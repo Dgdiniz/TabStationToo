@@ -2145,6 +2145,42 @@ EMSCRIPTEN_KEEPALIVE int pcsx2web_state(void)
 	return s_state.load(std::memory_order_acquire);
 }
 
+/// Pauses (1) or resumes (0) the VM at the CPU thread's next pause point. A paused VM still runs queued work
+/// (save states, disc changes) and still honours pcsx2web_stop(). A request that finds the VM neither running
+/// nor paused (still booting, resetting or stopping) is dropped, so the host sends it again once
+/// pcsx2web_state() reads running. 0 if queued, -1 if no VM is starting or running.
+EMSCRIPTEN_KEEPALIVE int pcsx2web_set_paused(int paused)
+{
+	const int state = s_state.load(std::memory_order_acquire);
+	if (state != WEB_STATE_STARTING && state != WEB_STATE_RUNNING)
+		return -1;
+	Host::RunOnCPUThread([paused]() {
+		const VMState vm_state = VMManager::GetState();
+		if (paused ? vm_state == VMState::Running : vm_state == VMState::Paused)
+			VMManager::SetPaused(paused != 0);
+	});
+	return 0;
+}
+
+/// 1 while the VM is paused, 0 otherwise.
+EMSCRIPTEN_KEEPALIVE int pcsx2web_paused(void)
+{
+	return VMManager::GetState() == VMState::Paused ? 1 : 0;
+}
+
+/// Presses the console's reset button: the running (or paused) VM restarts its disc, at the CPU thread's next
+/// pause point. 0 if queued, -1 if no VM is running.
+EMSCRIPTEN_KEEPALIVE int pcsx2web_reset(void)
+{
+	if (s_state.load(std::memory_order_acquire) != WEB_STATE_RUNNING)
+		return -1;
+	Host::RunOnCPUThread([]() {
+		if (VMManager::HasValidVM())
+			VMManager::Reset();
+	});
+	return 0;
+}
+
 EMSCRIPTEN_KEEPALIVE float pcsx2web_speed(void)
 {
 	return s_speed.load(std::memory_order_relaxed);
