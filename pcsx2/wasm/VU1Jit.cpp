@@ -266,7 +266,10 @@ namespace VU1Jit
 		// more than 16 versions: the oldest was dropped and compiled again, 30 to 90 modules a second for as long as
 		// the scene lasted (the VU1 thread full, the game at a tenth of its speed), and every drop searched the whole
 		// program list. With room, the same scene settles at about 650 modules and 86,000 listed blocks.
-		static constexpr u32 MAX_MODULES = 2000;
+		// PlayAgain: MAX_MODULES was 2000. The same game's first fight goes on past that (new versions keep coming for
+		// a few minutes), and each time the limit emptied the cache the fight compiled its 50,000 blocks again at a
+		// twentieth of its speed. With 16000 it settles at about 77,000 listed blocks and stays there.
+		static constexpr u32 MAX_MODULES = 16000;
 		static constexpr u32 MAX_PROGRAMS = 262144;
 		static constexpr u32 NUM_PCS = VU1_PROGSIZE / 8;
 		static constexpr u32 MAX_VERSIONS_PER_PC = 256; // blocks listed per entry PC (signatures and program versions)

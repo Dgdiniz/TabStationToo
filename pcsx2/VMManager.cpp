@@ -3047,7 +3047,24 @@ void VMManager::CheckForCPUConfigChanges(const Pcsx2Config& old_config)
 
 	Console.WriteLn("Updating CPU configuration...");
 	FPControlRegister::SetCurrent(EmuConfig.Cpu.FPUFPCR);
-	Internal::ClearCPUExecutionCaches();
+	// PlayAgain: the EE cycle rate alone (the page's automatic underclock changes it while a game runs) is nothing
+	// VU1's code depends on: the EE, IOP and VU0 caches go, VU1's stays. Clearing it sent God of War II's first
+	// fight back to compiling 50,000 blocks, at a fifth of its speed for a minute and a half, each time the rate moved.
+	Pcsx2Config::SpeedhackOptions same_rate = old_config.Speedhacks;
+	same_rate.EECycleRate = EmuConfig.Speedhacks.EECycleRate;
+	same_rate.EECycleSkip = EmuConfig.Speedhacks.EECycleSkip;
+	const bool ee_cycles_only = EmuConfig.Cpu == old_config.Cpu && EmuConfig.Gamefixes == old_config.Gamefixes &&
+								EmuConfig.Profiler == old_config.Profiler && EmuConfig.Speedhacks == same_rate;
+	if (ee_cycles_only)
+	{
+		Cpu->Reset();
+		psxCpu->Reset();
+		CpuVU0->Reset();
+	}
+	else
+	{
+		Internal::ClearCPUExecutionCaches();
+	}
 	memBindConditionalHandlers();
 
 	if (EmuConfig.Cpu.Recompiler.EnableFastmem != old_config.Cpu.Recompiler.EnableFastmem)
