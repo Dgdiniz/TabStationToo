@@ -24,6 +24,8 @@ void tst_staging_map(WGPUBuffer buffer);
 int tst_staging_is_mapped(WGPUBuffer buffer);
 int tst_staging_write(WGPUBuffer buffer, const void* data, u32 size);
 void tst_staging_forget(WGPUBuffer buffer);
+void tst_late_read_map(WGPUBuffer buffer, u32 size, u8* dest, void* state, u32 done, u32 failed);
+void tst_late_read_turn(double ms);
 double tst_now();
 }
 
@@ -284,6 +286,19 @@ bool WebGPUHost::StagingWrite(WGPUBuffer buffer, const void* data, u32 size)
 void WebGPUHost::StagingForget(WGPUBuffer buffer)
 {
 	tst_staging_forget(buffer);
+}
+
+void WebGPUHost::LateReadMap(WGPUBuffer buffer, u32 size, u8* dest, std::atomic<u32>* state, u32 done, u32 failed)
+{
+	tst_late_read_map(buffer, size, dest, state, done, failed);
+}
+
+void WebGPUHost::LateReadTurn(double ms)
+{
+	pxAssertMsg(!InSuspendingWait(), "GS code entered while the GS thread is suspended");
+	s_suspended = true;
+	tst_late_read_turn(ms);
+	s_suspended = false;
 }
 
 double WebGPUHost::EventLoopStalledMs()

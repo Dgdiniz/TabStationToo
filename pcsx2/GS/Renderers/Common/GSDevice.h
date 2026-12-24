@@ -1681,6 +1681,10 @@ public:
 
 	virtual std::unique_ptr<GSDownloadTexture> CreateDownloadTexture(u32 width, u32 height, GSTexture::Format format) = 0;
 
+	/// Copies a whole UInt32 texture into a read whose bytes the EE takes later (GS/GSLateRead.h), without waiting for the
+	/// card. False when the device has no such copy.
+	virtual bool CopyLate(GSTexture* tex, struct GSLateRead& read) { return false; }
+
 	virtual void CopyRect(GSTexture* sTex, GSTexture* dTex, const GSVector4i& r, u32 destX, u32 destY) = 0;
 
 	// StretchRect - all options

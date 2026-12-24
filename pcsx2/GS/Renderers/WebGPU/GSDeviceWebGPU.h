@@ -66,6 +66,7 @@ public:
 	void InsertDebugMessage(DebugMessageCategory category, const char* fmt, ...) override;
 
 	std::unique_ptr<GSDownloadTexture> CreateDownloadTexture(u32 width, u32 height, GSTexture::Format format) override;
+	bool CopyLate(GSTexture* tex, struct GSLateRead& read) override;
 
 	void CopyRect(GSTexture* sTex, GSTexture* dTex, const GSVector4i& r, u32 destX, u32 destY) override;
 
@@ -431,6 +432,20 @@ private:
 	WebGPUStreamBuffer m_uniform_buffer;
 	WebGPUStreamBuffer m_upload_buffer;
 	std::vector<StagingBuffer> m_staging;
+
+	/// The buffer a late read goes through; it is that read's own, which is asked for again only once it has ended.
+	struct LateBuffer
+	{
+		struct GSLateRead* read;
+		WGPUBuffer buffer;
+		u64 copy_serial; ///< the encoder its copy was recorded in; 0 once the map has been asked for
+		u32 present; ///< m_presents when it was
+	};
+	/// Asks for the maps of the reads recorded in the encoder just submitted.
+	void MapLateReads(u64 submitted_serial);
+	/// Whether a read asked for in an earlier frame has not arrived.
+	bool LateReadWaits() const;
+	std::vector<LateBuffer> m_late_buffers;
 	std::vector<u8> m_staging_scratch;
 
 	// Layouts, samplers, shaders, pipelines

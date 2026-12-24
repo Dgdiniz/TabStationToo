@@ -3,6 +3,7 @@
 
 #include "Counters.h"
 #include "GS.h"
+#include "GS/GSLateRead.h"
 #include "Gif_Unit.h"
 #include "MTGS.h"
 #include "MTVU.h"
@@ -40,6 +41,10 @@ static int s_xgkick_spins = XGKICK_SPIN_MAX;
 	do                \
 	{                 \
 	} while (0)
+#endif
+
+#ifdef __EMSCRIPTEN__
+static void ForgetLatePlaces();
 #endif
 
 namespace MTGS
@@ -222,6 +227,9 @@ void MTGS::ResetGS(bool hardware_reset)
 		s_ReadPos = s_WritePos.load();
 		s_QueuedFrameCount = 0;
 		s_VsyncSignalListener = 0;
+#ifdef __EMSCRIPTEN__
+		ForgetLatePlaces();
+#endif
 	}
 
 	MTGS_LOG("MTGS: Sending Reset...");
@@ -293,70 +301,162 @@ void MTGS::PostVsyncStart(bool registers_written)
 }
 
 #ifdef __EMSCRIPTEN__
-// A game may read back what the card drew, the same place in every frame (whether something stands before a lamp, to
-// draw its glare or not). The EE then waits until the card has drawn all that was asked for, and through WebGPU that
-// is most of a frame. With LateReadbacks it goes on with what the place held at the read before, while the GS thread
-// makes this read, for the next one.
+// A game may read back what the card drew in every frame: a few dots of depth where a lamp or the sun stands, to draw
+// its glare or not. The EE then waits until the card has drawn all that was asked for, and through WebGPU that is most
+// of a frame. With LateReadbacks it goes on with what a read before this one brought, while the card makes this one for
+// a frame to come (GS/GSLateRead.h). The lamp moves on the screen as the player walks, so the read before is the one of
+// the same size, out of the same buffer, made nearest to this place in one of the last frames.
 namespace
 {
-	struct LateRead
+	struct LatePlace
 	{
-		static constexpr u32 MAX_QWC = 1024;
 		static constexpr uint MAX_FRAMES = 8; // a place not read for longer is read as it is
+		static constexpr s32 MAX_MOVE = 64; // dots a place may move between two reads
+		// How many reads ago the bytes may have been asked for: the EE runs up to two frames ahead of the GS thread, and
+		// what that thread asks of the card in a frame arrives in the next.
+		static constexpr u32 MAX_LATE = 4;
 
-		u64 place[3] = {}; // BITBLTBUF, TRXPOS, TRXREG
+		u64 buffer = 0; // BITBLTBUF's source and TRXPOS's order
+		u64 size = 0; // TRXREG
+		s32 x = 0;
+		s32 y = 0;
 		u32 qwc = 0;
 		uint last_frame = 0;
-		u32 asked = 0; // reads asked of the GS thread, and made by it
-		std::atomic<u32> made{0};
-		alignas(16) u8 data[2][MAX_QWC * 16];
+		u32 asked = 0;
+		GSLateRead reads[MAX_LATE + 1];
+
+		// The last of its reads that has arrived.
+		const GSLateRead* Before() const
+		{
+			const GSLateRead* before = nullptr;
+			for (const GSLateRead& r : reads)
+			{
+				if (r.state.load(std::memory_order_acquire) >= GSLateRead::Copied && asked - r.number < MAX_LATE &&
+					(!before || r.number > before->number))
+				{
+					before = &r;
+				}
+			}
+			return before;
+		}
+
+		// One to ask for, other than the one in use. Null when all are on their way.
+		GSLateRead* Next(const GSLateRead* in_use)
+		{
+			GSLateRead* next = nullptr;
+			for (GSLateRead& r : reads)
+			{
+				const u32 state = r.state.load(std::memory_order_acquire);
+				if (&r != in_use && state != GSLateRead::Asked && state != GSLateRead::Recorded && (!next || r.number < next->number))
+					next = &r;
+			}
+			if (next)
+			{
+				next->number = ++asked;
+				next->qwc = qwc;
+			}
+			return next;
+		}
 	};
-	LateRead s_late_reads[16];
+	LatePlace s_late_places[16];
 } // namespace
+
+// The places are of the picture as it was: another state of the machine is loaded, or the GS starts over.
+static void ForgetLatePlaces()
+{
+	for (LatePlace& p : s_late_places)
+	{
+		p.qwc = 0;
+		p.last_frame = 0;
+	}
+}
+
+// On the GS thread, when the GS starts over with an emptied queue: the reads that were in it will not be made.
+static void FreeLateReads()
+{
+	for (LatePlace& p : s_late_places)
+	{
+		for (GSLateRead& r : p.reads)
+		{
+			u32 asked = GSLateRead::Asked;
+			r.state.compare_exchange_strong(asked, GSLateRead::Free, std::memory_order_acq_rel);
+		}
+	}
+}
+
+// The bytes of a read that has arrived, as the game takes them.
+static void TakeLateRead(const GSLateRead& read, u8* mem)
+{
+	if (read.state.load(std::memory_order_relaxed) == GSLateRead::Read)
+	{
+		std::memcpy(mem, read.bytes, read.qwc * 16);
+		return;
+	}
+	for (u32 y = 0; y < read.height; y++)
+	{
+		const u8* dot = &read.bytes[y * GSLateRead::ROW_BYTES];
+		for (u32 x = 0; x < read.width; x++, dot += 4, mem += read.dot_bytes)
+			std::memcpy(mem, dot, read.dot_bytes);
+	}
+}
 
 static bool ReadLate(u8* mem, u32 qwc)
 {
 	// A transfer read in pieces is read as it is, but for its last piece: two pieces of a size would be one place here.
-	if (qwc != vif1.GSLastDownloadSize || qwc > LateRead::MAX_QWC)
+	if (qwc != vif1.GSLastDownloadSize || qwc * 16 > sizeof(GSLateRead::bytes))
 		return false;
 
-	const u64 place[3] = {vif1.BITBLTBUF._u64, vif1.TRXPOS._u64, vif1.TRXREG._u64};
-	LateRead* read = nullptr;
-	LateRead* oldest = &s_late_reads[0];
-	for (LateRead& r : s_late_reads)
+	const u64 buffer = (vif1.BITBLTBUF._u64 & 0xFFFFFFFFu) | (static_cast<u64>(vif1.TRXPOS.DIRX | (vif1.TRXPOS.DIRY << 1)) << 32);
+	const u64 size = vif1.TRXREG._u64;
+	const s32 x = vif1.TRXPOS.SSAX;
+	const s32 y = vif1.TRXPOS.SSAY;
+	LatePlace* place = nullptr;
+	LatePlace* oldest = &s_late_places[0];
+	s32 nearest = LatePlace::MAX_MOVE + 1;
+	for (LatePlace& p : s_late_places)
 	{
-		if (r.qwc == qwc && std::memcmp(r.place, place, sizeof(place)) == 0)
+		const uint age = g_FrameCount - p.last_frame;
+		if (age > g_FrameCount - oldest->last_frame)
+			oldest = &p;
+		if (p.qwc != qwc || p.buffer != buffer || p.size != size || age == 0 || age > LatePlace::MAX_FRAMES)
+			continue; // one read in this frame already is another lamp's
+		const s32 moved = std::max(std::abs(p.x - x), std::abs(p.y - y));
+		if (moved < nearest)
 		{
-			read = &r;
-			break;
+			nearest = moved;
+			place = &p;
 		}
-		if (g_FrameCount - r.last_frame > g_FrameCount - oldest->last_frame)
-			oldest = &r;
 	}
-	const bool again = read && g_FrameCount - read->last_frame <= LateRead::MAX_FRAMES;
-	if (!read)
-		read = oldest;
-	if (read->made.load(std::memory_order_acquire) != read->asked)
-		MTGS::WaitGS(false, false, false);
+	if (!place)
+	{
+		place = oldest;
+		place->buffer = buffer;
+		place->size = size;
+		place->qwc = qwc;
+		place->asked += LatePlace::MAX_LATE; // what it holds is another place's
+	}
+	place->x = x;
+	place->y = y;
+	place->last_frame = g_FrameCount;
 
-	if (again)
+	if (const GSLateRead* const before = place->Before())
 	{
-		std::memcpy(mem, read->data[(read->asked - 1) & 1], qwc * 16);
-		MTGS::SendPointerPacket(MTGS::Command::InitAndReadFIFO, qwc, read->data[read->asked & 1]);
-		read->asked++;
-		MTGS::RunOnGSThread([read, n = read->asked]() { read->made.store(n, std::memory_order_release); });
+		if (GSLateRead* const next = place->Next(before))
+		{
+			TakeLateRead(*before, mem);
+			next->state.store(GSLateRead::Asked, std::memory_order_release);
+			MTGS::SendPointerPacket(MTGS::Command::LateRead, qwc, next);
+			return true;
+		}
 	}
-	else
+
+	MTGS::SendPointerPacket(MTGS::Command::InitAndReadFIFO, qwc, mem);
+	MTGS::WaitGS(false, false, false);
+	if (GSLateRead* const next = place->Next(nullptr))
 	{
-		MTGS::SendPointerPacket(MTGS::Command::InitAndReadFIFO, qwc, mem);
-		MTGS::WaitGS(false, false, false);
-		std::memcpy(read->data[0], mem, qwc * 16);
-		std::memcpy(read->place, place, sizeof(place));
-		read->qwc = qwc;
-		read->asked = 1;
-		read->made.store(1, std::memory_order_release);
+		std::memcpy(next->bytes, mem, qwc * 16);
+		next->state.store(GSLateRead::Read, std::memory_order_release);
 	}
-	read->last_frame = g_FrameCount;
 	return true;
 }
 #endif
@@ -641,6 +741,10 @@ void MTGS::MainLoop()
 						case Command::Reset:
 							MTGS_LOG("(MTGS Packet Read) ringtype=Reset");
 							GSreset(tag.data[0] != 0);
+#ifdef __EMSCRIPTEN__
+							if (tag.data[0] != 0)
+								FreeLateReads();
+#endif
 							break;
 
 						case Command::SoftReset:
@@ -654,6 +758,10 @@ void MTGS::MainLoop()
 						case Command::InitAndReadFIFO:
 							MTGS_LOG("(MTGS Packet Read) ringtype=Fifo2, size=%d", tag.data[0]);
 							GSInitAndReadFIFO((u8*)tag.pointer, tag.data[0]);
+							break;
+
+						case Command::LateRead:
+							GSInitAndReadFIFOLate(*(GSLateRead*)tag.pointer);
 							break;
 
 #ifdef PCSX2_DEVBUILD
@@ -1026,7 +1134,12 @@ void MTGS::Freeze(FreezeAction mode, MTGS::FreezeData& data)
 
 	// synchronize regs before loading
 	if (mode == FreezeAction::Load)
+	{
 		WaitGS(true);
+#ifdef __EMSCRIPTEN__
+		ForgetLatePlaces();
+#endif
+	}
 
 	SendPointerPacket(Command::Freeze, (int)mode, &data);
 	WaitGS(false);

@@ -5,6 +5,7 @@
 #include "Counters.h"
 #include "ImGui/FullscreenUI.h"
 #include "ImGui/ImGuiManager.h"
+#include "GS/GSLateRead.h"
 #include "GS/GS.h"
 #include "GS/GSCapture.h"
 #include "GS/GSExtra.h"
@@ -494,6 +495,25 @@ void GSInitAndReadFIFO(u8* mem, u32 size)
 	GL_PERF("Init and read FIFO %u qwc", size);
 	g_gs_renderer->InitReadFIFO(mem, size);
 	g_gs_renderer->ReadFIFO(mem, size);
+}
+
+void GSInitAndReadFIFOLate(GSLateRead& read)
+{
+	g_gs_renderer->m_late_read = &read;
+	g_gs_renderer->InitReadFIFO(read.bytes, read.qwc);
+	const bool taken = !g_gs_renderer->m_late_read;
+	g_gs_renderer->m_late_read = nullptr;
+	if (taken)
+	{
+		// The card brings the bytes, at any moment from now on. The transfer ends as any other, and what it reads is
+		// what the GS's memory held at the place, which is not what the game asked for.
+		alignas(16) u8 held[sizeof(read.bytes)];
+		g_gs_renderer->ReadFIFO(held, read.qwc);
+		return;
+	}
+
+	g_gs_renderer->ReadFIFO(read.bytes, read.qwc);
+	read.state.store(GSLateRead::Read, std::memory_order_release);
 }
 
 void GSReadLocalMemoryUnsync(u8* mem, u32 qwc, u64 BITBLITBUF, u64 TRXPOS, u64 TRXREG)

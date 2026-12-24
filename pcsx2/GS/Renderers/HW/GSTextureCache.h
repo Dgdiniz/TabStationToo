@@ -567,6 +567,9 @@ public:
 	void InvalidateVideoMemSubTarget(GSTextureCache::Target* rt);
 	void InvalidateVideoMem(const GSOffset& off, const GSVector4i& r, bool target = true);
 	void InvalidateLocalMem(const GSOffset& off, const GSVector4i& r, bool full_flush = false);
+	/// Has the card copy a place of a depth target for a read whose bytes come later, and leaves the GS's memory as it
+	/// is. False when the place is not one target's own, all of it drawn: it is then read as any other.
+	bool ReadLate(const GSOffset& off, const GSVector4i& r, struct GSLateRead& read);
 
 	/// Removes any sources which point to the specified target.
 	void InvalidateSourcesFromTarget(const Target* t);

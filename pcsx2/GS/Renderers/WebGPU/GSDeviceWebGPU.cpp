@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "GS/Renderers/WebGPU/GSDeviceWebGPU.h"
+#include "GS/GSLateRead.h"
 #include "GS/Renderers/WebGPU/WebGPUHost.h"
 #include "GS/GSPerfMon.h"
 #include "GS/GSUtil.h"
@@ -988,6 +989,16 @@ void GSDeviceWebGPU::DestroyResources()
 {
 	DestroyHWResources();
 
+	// Destroying a buffer ends its map, and with it the read that waits for it.
+	for (LateBuffer& lb : m_late_buffers)
+	{
+		if (lb.copy_serial != 0)
+			lb.read->state.store(GSLateRead::Free, std::memory_order_release);
+		wgpuBufferDestroy(lb.buffer);
+		wgpuBufferRelease(lb.buffer);
+	}
+	m_late_buffers.clear();
+
 	for (auto& it : m_pipelines)
 	{
 		if (it.second)
@@ -1054,6 +1065,73 @@ void GSDeviceWebGPU::RemapStagingBuffers(u64 submitted_serial)
 		sb.used_serial = 0;
 		WebGPUHost::StagingMap(sb.buffer);
 	}
+}
+
+bool GSDeviceWebGPU::CopyLate(GSTexture* stex, GSLateRead& read)
+{
+	if (s_cb.lost)
+		return false;
+
+	LateBuffer* lb = nullptr;
+	for (LateBuffer& b : m_late_buffers)
+	{
+		if (b.read == &read)
+			lb = &b;
+	}
+	if (!lb)
+	{
+		WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
+		desc.label = {"late read", WGPU_STRLEN};
+		desc.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst;
+		desc.size = sizeof(read.bytes);
+		WGPUBuffer buffer = wgpuDeviceCreateBuffer(m_device, &desc);
+		if (!buffer)
+			return false;
+		m_late_buffers.push_back({&read, buffer, 0, 0});
+		lb = &m_late_buffers.back();
+	}
+
+	GSTextureWebGPU* const tex = static_cast<GSTextureWebGPU*>(stex);
+	g_perfmon.Put(GSPerfMon::Readbacks, 1);
+	tex->CommitClear();
+	EndRenderPass();
+
+	WGPUTexelCopyTextureInfo s = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+	s.texture = tex->GetTexture();
+	WGPUTexelCopyBufferInfo d = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+	d.buffer = lb->buffer;
+	d.layout.bytesPerRow = GSLateRead::ROW_BYTES;
+	d.layout.rowsPerImage = read.height;
+	const WGPUExtent3D size = {read.width, read.height, 1};
+	wgpuCommandEncoderCopyTextureToBuffer(GetCommandEncoder(), &s, &d, &size);
+	tex->SetUseSerial(m_encoder_serial);
+	lb->copy_serial = m_encoder_serial;
+	read.state.store(GSLateRead::Recorded, std::memory_order_release);
+	return true;
+}
+
+void GSDeviceWebGPU::MapLateReads(u64 submitted_serial)
+{
+	for (LateBuffer& lb : m_late_buffers)
+	{
+		if (lb.copy_serial != submitted_serial)
+			continue;
+
+		lb.copy_serial = 0;
+		lb.present = m_presents;
+		WebGPUHost::LateReadMap(lb.buffer, lb.read->height * GSLateRead::ROW_BYTES, lb.read->bytes, &lb.read->state,
+			GSLateRead::Copied, GSLateRead::Free);
+	}
+}
+
+bool GSDeviceWebGPU::LateReadWaits() const
+{
+	for (const LateBuffer& lb : m_late_buffers)
+	{
+		if (lb.copy_serial == 0 && lb.present != m_presents && lb.read->state.load(std::memory_order_acquire) == GSLateRead::Recorded)
+			return true;
+	}
+	return false;
 }
 
 // ----------------------------------------------------------------------------
@@ -1324,6 +1402,7 @@ void GSDeviceWebGPU::ExecuteCommandBuffer(const char* reason)
 		wgpuCommandEncoderRelease(m_encoder);
 		m_encoder = nullptr;
 		RemapStagingBuffers(m_encoder_serial);
+		MapLateReads(m_encoder_serial);
 	}
 	m_encoder_serial++;
 	m_draws_recorded = 0;
@@ -2269,13 +2348,23 @@ void GSDeviceWebGPU::KeepEventLoopTurning()
 	// crash its promise rejects, and emdawnwebgpu leaves that rejection unhandled, which kills the
 	// worker.)
 	const double now = WebGPUHost::Now();
-	if (WebGPUHost::EventLoopStalledMs() > 100.0 && now - m_last_event_loop_turn > 100.0)
+	const double stalled = WebGPUHost::EventLoopStalledMs();
+	if (stalled > 100.0 && now - m_last_event_loop_turn > 100.0)
 	{
 		s_cb.in_bounded_turn = true;
 		WebGPUHost::SleepSuspending(1.0);
 		s_cb.in_bounded_turn = false;
 		s_cb.bounded_turns++;
 		m_last_event_loop_turn = WebGPUHost::Now();
+	}
+	else if (stalled > 0.0 && LateReadWaits())
+	{
+		// The bytes of a late read arrive that way too. The GPU has done one asked for a frame ago, and the loop has not
+		// run since the present before this one.
+		s_cb.in_bounded_turn = true;
+		WebGPUHost::LateReadTurn(1.0);
+		s_cb.in_bounded_turn = false;
+		WebGPUHost::EventLoopStalledMs(); // counts from here
 	}
 }
 

@@ -178,5 +178,27 @@ addToLibrary({
     if (tstGs.staging) tstGs.staging.delete(ptr);
   },
 
+  // A read whose bytes come later (WebGPUHost::LateReadMap): nothing in wasm waits for it or runs for it.
+  tst_late_read_map__deps: ['$tstGs', '$WebGPU'],
+  tst_late_read_map: (ptr, size, dest, state, done, failed) => {
+    if (!tstGs.lateReads) tstGs.lateReads = new Set();
+    const buffer = WebGPU.getJsObject(ptr);
+    const read = buffer.mapAsync(GPUMapMode.READ).then(() => {
+      HEAPU8.set(new Uint8Array(buffer.getMappedRange(0, size)), dest);
+      buffer.unmap();
+      Atomics.store(HEAP32, state >> 2, done);
+    }).catch(() => Atomics.store(HEAP32, state >> 2, failed)).finally(() => tstGs.lateReads.delete(read));
+    tstGs.lateReads.add(read);
+  },
+
+  tst_late_read_turn__async: true,
+  tst_late_read_turn__deps: ['$tstGs'],
+  tst_late_read_turn: async (ms) => {
+    if (!tstGs.lateReads || !tstGs.lateReads.size) return;
+    if (!tstGs.sleepWord) tstGs.sleepWord = new Int32Array(new SharedArrayBuffer(4));
+    const wait = Atomics.waitAsync(tstGs.sleepWord, 0, 0, ms);
+    await Promise.race([...tstGs.lateReads, wait.value]);
+  },
+
   tst_now: () => performance.timeOrigin + performance.now(),
 });

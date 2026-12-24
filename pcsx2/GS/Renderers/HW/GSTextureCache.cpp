@@ -4,6 +4,7 @@
 #include "GSTextureCache.h"
 #include "GSTextureReplacements.h"
 #include "GSRendererHW.h"
+#include "GS/GSLateRead.h"
 #include "GS/GSState.h"
 #include "GS/GSGL.h"
 #include "GS/GSPerfMon.h"
@@ -7401,6 +7402,48 @@ GSTexture* GSTextureCache::LookupPaletteSource(u32 CBP, u32 CPSM, u32 CBW, GSVec
 std::shared_ptr<GSTextureCache::Palette> GSTextureCache::LookupPaletteObject(const u32* clut, u16 pal, bool need_gs_texture)
 {
 	return m_palette_map.LookupPalette(clut, pal, need_gs_texture);
+}
+
+bool GSTextureCache::ReadLate(const GSOffset& off, const GSVector4i& r, GSLateRead& read)
+{
+	const u32 psm = off.psm();
+	const u32 width = r.width();
+	const u32 height = r.height();
+	const u32 dot_bytes = (psm == PSMZ24) ? 3 : 4;
+	if ((psm != PSMZ24 && psm != PSMZ32) || width > GSLateRead::MAX_SIZE || height > GSLateRead::MAX_SIZE ||
+		width * height * dot_bytes != read.qwc * 16 || GSConfig.UserHacks_DisableDepthSupport ||
+		GSConfig.HWDownloadMode != GSHardwareDownloadMode::Enabled)
+	{
+		return false;
+	}
+
+	auto& dss = m_dst[DepthStencil];
+	for (auto it = dss.begin(); it != dss.end(); ++it) // from the one used last
+	{
+		Target* const t = *it;
+		if (t->m_TEX0.TBP0 != off.bp() || t->m_TEX0.TBW != off.bw() || GSLocalMemory::m_psm[t->m_TEX0.PSM].trbpp < 24)
+			continue;
+		if (!t->m_valid_rgb || !r.rintersect(t->m_drawn_since_read).eq(r) ||
+			(!t->m_dirty.empty() && !t->m_dirty.GetTotalRect(t->m_TEX0, t->m_unscaled_size).rintersect(r).rempty()) ||
+			(psm == PSMZ32 && !(t->m_valid_alpha_low && t->m_valid_alpha_high)))
+		{
+			return false;
+		}
+
+		GSTexture* const tmp = g_gs_device->CreateRenderTarget(width, height, GSTexture::Format::UInt32, false);
+		if (!tmp)
+			return false;
+		const GSVector4 src(GSVector4(r) * GSVector4(t->m_scale) / GSVector4(t->m_texture->GetSize()).xyxy());
+		g_gs_device->StretchRect(t->m_texture, src, tmp, GSVector4(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)),
+			ShaderConvert::DEPTH32_TO_32_BITS, Nearest);
+		read.width = width;
+		read.height = height;
+		read.dot_bytes = dot_bytes;
+		const bool taken = g_gs_device->CopyLate(tmp, read);
+		g_gs_device->Recycle(tmp);
+		return taken;
+	}
+	return false;
 }
 
 void GSTextureCache::Read(Target* t, const GSVector4i& r)

@@ -291,6 +291,7 @@ public:
 	GSDrawingContext* m_context = nullptr;
 	GSVector4i temp_draw_rect;
 	std::unique_ptr<GSDumpBase> m_dump;
+	struct GSLateRead* m_late_read = nullptr; ///< a read being made whose bytes may come later; null once taken
 	bool m_scissor_invalid = false;
 	bool m_quad_check_valid = false;
 	bool m_quad_check_valid_shuffle = false;

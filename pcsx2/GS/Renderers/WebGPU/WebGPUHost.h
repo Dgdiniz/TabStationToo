@@ -158,6 +158,14 @@ namespace WebGPUHost
 	bool StagingWrite(WGPUBuffer buffer, const void* data, u32 size);
 	void StagingForget(WGPUBuffer buffer);
 
+	/// Maps a buffer the card copies into, after the submit with the copy, and does not wait: once the card is done, and
+	/// this thread's worker runs its event loop, the first size bytes go to dest, the buffer is unmapped and *state
+	/// becomes done. It becomes failed when the map fails (the buffer was destroyed, the device lost).
+	void LateReadMap(WGPUBuffer buffer, u32 size, u8* dest, std::atomic<u32>* state, u32 done, u32 failed);
+	/// Suspends this thread's stack until one of the reads mapped so has come, or for ms at most: the worker's event loop
+	/// runs meanwhile.
+	void LateReadTurn(double ms);
+
 	/// Milliseconds on the same clock on every thread (performance.now() of the time origin).
 	double Now();
 
