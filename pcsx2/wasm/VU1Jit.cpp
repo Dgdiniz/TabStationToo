@@ -234,6 +234,7 @@ namespace VU1Jit
 			Module* module;
 			u32 index; // the block's index in the module
 			u32 last_start; // budget test: cycles from the entry to its last instruction
+			u32 slot; // its place in m_programs, so that dropping it does not search the list
 			u64 runs;
 		};
 
@@ -260,10 +261,15 @@ namespace VU1Jit
 
 		// Section 6.5 (LRU eviction is step 4): the cache is flushed at MAX_MODULES modules or MAX_PROGRAMS blocks listed
 		// (a merged module lists all of its blocks).
+		// PlayAgain: MAX_PROGRAMS was 8192 and MAX_VERSIONS_PER_PC 16. God of War II swaps parts of its microprogram
+		// memory independently, and a module matches only while all of its code is there, so one entry PC sees far
+		// more than 16 versions: the oldest was dropped and compiled again, 30 to 90 modules a second for as long as
+		// the scene lasted (the VU1 thread full, the game at a tenth of its speed), and every drop searched the whole
+		// program list. With room, the same scene settles at about 650 modules and 86,000 listed blocks.
 		static constexpr u32 MAX_MODULES = 2000;
-		static constexpr u32 MAX_PROGRAMS = 8192;
+		static constexpr u32 MAX_PROGRAMS = 262144;
 		static constexpr u32 NUM_PCS = VU1_PROGSIZE / 8;
-		static constexpr u32 MAX_VERSIONS_PER_PC = 16; // blocks listed per entry PC (signatures and program versions)
+		static constexpr u32 MAX_VERSIONS_PER_PC = 256; // blocks listed per entry PC (signatures and program versions)
 
 		class ThreadState
 		{
@@ -524,7 +530,15 @@ namespace VU1Jit
 		std::vector<Program*>& list = m_by_pc[p->pc >> 3];
 		list.erase(std::find(list.begin(), list.end(), p));
 		Module* m = p->module;
-		m_programs.erase(std::find_if(m_programs.begin(), m_programs.end(), [p](const auto& q) { return q.get() == p; }));
+		// The last program takes its place (the list's order means nothing); p is deleted here, so its fields are read first.
+		const u32 slot = p->slot;
+		pxAssert(slot < m_programs.size() && m_programs[slot].get() == p);
+		if (slot + 1 != m_programs.size())
+		{
+			m_programs[slot] = std::move(m_programs.back());
+			m_programs[slot]->slot = slot;
+		}
+		m_programs.pop_back();
 		if (--m->programs == 0)
 		{
 			// Its other blocks are no longer listed: nothing can enter it.
@@ -719,6 +733,7 @@ namespace VU1Jit
 			p->index = k;
 			p->last_start = b.last_start;
 			p->runs = 0;
+			p->slot = static_cast<u32>(m_programs.size());
 			raw->programs++;
 			list.insert(list.begin(), p.get());
 			if (k == 0)
