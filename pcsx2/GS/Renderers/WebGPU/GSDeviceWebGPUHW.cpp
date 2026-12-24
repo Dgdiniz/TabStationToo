@@ -1290,8 +1290,17 @@ void GSDeviceWebGPU::SendHWDraw(GSHWDrawConfig& config, WGPURenderPipeline pipel
 			ds_clone->SetUseSerial(m_encoder_serial);
 	}
 
+	// PlayAgain: an open pass is kept only while its targets are as the pass left them. A target cleared or
+	// invalidated since (GSDevice::ClearDepth() and the like only mark the texture) needs a new pass, which loads
+	// it with that clear, as GSDeviceVK::OMSetRenderTargets() restarts its pass for a cleared target. Kept open, the
+	// clear was never drawn and the texture stayed marked "cleared" under everything drawn after it: God of War II
+	// clears its depth, draws the scene, then inverts the depth buffer as a colour target for its shadows, and the
+	// texture cache, told the depth was only a clear, handed the clear value over instead of the depth. Everything
+	// after the shadows then passed its depth test (the Colossus over the hall's walls, 2026-11-22).
 	auto ensure_pass = [&]() {
-		if (!m_pass || m_pass_is_present || m_pass_rt != draw_rt || m_pass_ds != draw_ds)
+		if (!m_pass || m_pass_is_present || m_pass_rt != draw_rt || m_pass_ds != draw_ds ||
+			(draw_rt && draw_rt->GetState() != GSTexture::State::Dirty) ||
+			(draw_ds && draw_ds->GetState() != GSTexture::State::Dirty))
 		{
 			BeginAttachmentPass(draw_rt, draw_ds, stencil_clear);
 			stencil_clear = -1; // passes resumed after a copy keep the stencil
