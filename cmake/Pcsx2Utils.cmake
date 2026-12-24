@@ -82,6 +82,10 @@ function(get_git_version_info)
 			OUTPUT_VARIABLE PCSX2_GIT_DATE
 			OUTPUT_STRIP_TRAILING_WHITESPACE
 			ERROR_QUIET)
+	elseif (EXISTS ${PROJECT_SOURCE_DIR}/GIT-COMMIT)
+		# The archive of one commit has no history: whoever unpacked it says here which commit it is.
+		file(STRINGS ${PROJECT_SOURCE_DIR}/GIT-COMMIT PCSX2_GIT_HASH LIMIT_COUNT 1)
+		string(SUBSTRING "${PCSX2_GIT_HASH}" 0 9 PCSX2_GIT_REV)
 	endif()
 	if (NOT PCSX2_GIT_REV)
 		EXECUTE_PROCESS(WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} COMMAND ${GIT_EXECUTABLE} rev-parse --short HEAD
