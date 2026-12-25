@@ -489,6 +489,9 @@ GSDeviceWebGPU::TFXPipelineKey GSDeviceWebGPU::MakeTFXKey(const GSHWDrawConfig& 
 	}
 	if (!bs.enable)
 		bs = {};
+	// The blend constant is set per pass (ApplyTFXState()) and is no part of a pipeline, as in VK and DX12:
+	// left in the key, each step of a fade asked for a pipeline of its own.
+	bs.constant = 0;
 
 	key.blend = bs.key;
 	key.dss = dss.key;
@@ -875,7 +878,7 @@ u64 GSDeviceWebGPU::ComputeTFXKeyVersion() const
 	// each selector bit turns on, the blend, depth and colour mask fields each bit sets, and the texture
 	// format values. TFX_KEY_FORMAT covers the code: bump it when MakeTFXKey() or StartTFXPipeline()
 	// change how a key maps to a pipeline.
-	static constexpr u32 TFX_KEY_FORMAT = 1;
+	static constexpr u32 TFX_KEY_FORMAT = 2;
 	u64 h = 0xcbf29ce484222325ull;
 	auto bytes = [&h](const void* data, size_t size) {
 		for (size_t i = 0; i < size; i++)
