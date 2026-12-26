@@ -252,6 +252,7 @@ namespace VU1Jit
 			bool vu0_overflow;
 			bool vu1_overflow;
 			bool add_sub_hack;
+			FPRoundMode rounding; // of VU1's results
 			uptr regs;
 			uptr mem;
 			uptr micro;
@@ -417,6 +418,7 @@ namespace VU1Jit
 		k.vu0_overflow = EmuConfig.Cpu.Recompiler.vu0Overflow;
 		k.vu1_overflow = EmuConfig.Cpu.Recompiler.vu1Overflow;
 		k.add_sub_hack = EmuConfig.Gamefixes.VuAddSubHack;
+		k.rounding = EmuConfig.Cpu.VU1FPCR.GetRoundMode();
 		k.regs = reinterpret_cast<uptr>(&VU1);
 		k.mem = reinterpret_cast<uptr>(VU1.Mem);
 		k.micro = reinterpret_cast<uptr>(VU1.Micro);
@@ -927,7 +929,7 @@ namespace VU1Jit
 	// known entries and stepping the interpreter everywhere else.
 	void ThreadState::Dispatch(u32 cycles)
 	{
-		const FPControlRegisterBackup fpcr_backup(EmuConfig.Cpu.VU1FPCR); // no effect on wasm; as the interpreter
+		const FPControlRegisterBackup fpcr_backup(EmuConfig.Cpu.VU1FPCR); // the op bodies round by it (SoftRound.h)
 		m_executes++;
 		if (s_oracle)
 			m_oracle.BeginRun(vu1Thread.vuFBRST);

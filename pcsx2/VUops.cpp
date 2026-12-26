@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
-#include "ChopZero.h"
+#include "SoftRound.h"
 #include "Common.h"
 #include "VUops.h"
 #include "GS.h"
@@ -466,25 +466,7 @@ static __fi float vuDouble(u32 f)
 }
 #endif
 
-// The games that check VU0's arithmetic bit by bit (VuAddSubHack, the tri-Ace games) need its results cut as
-// the PS2 cuts them. PCSX2 has the processor cut every result; where it cannot (WebAssembly), VU0 does it for
-// these games alone.
-static __fi bool vuChops(VURegs* VU)
-{
-#ifdef __EMSCRIPTEN__
-	return VU == &VU0 && CHECK_VUADDSUBHACK;
-#else
-	return false;
-#endif
-}
-
-static __fi float vuAdd(bool chop, float a, float b) { return chop ? ChopZero::Add(a, b) : a + b; }
-static __fi float vuSub(bool chop, float a, float b) { return chop ? ChopZero::Sub(a, b) : a - b; }
-static __fi float vuMul(bool chop, float a, float b) { return chop ? ChopZero::Mul(a, b) : a * b; }
-static __fi float vuDiv(bool chop, float a, float b) { return chop ? ChopZero::Div(a, b) : a / b; }
-static __fi float vuSqrt(bool chop, float a) { return chop ? ChopZero::Sqrt(a) : static_cast<float>(sqrt(a)); }
-
-static __fi float vuADD_TriAceHack(bool chop, u32 a, u32 b)
+static __fi float vuADD_TriAceHack(FPRoundMode mode, u32 a, u32 b)
 {
 	// On VU0 TriAce Games use ADDi and expects these bit-perfect results:
 	//if (a == 0xb3e2a619 && b == 0x42546666) return vuDouble(0x42546666);
@@ -507,7 +489,7 @@ static __fi float vuADD_TriAceHack(bool chop, u32 a, u32 b)
 	s32 bExp = (b >> 23) & 0xff;
 	if (aExp - bExp >= 25) b &= 0x80000000;
 	if (aExp - bExp <=-25) a &= 0x80000000;
-	float ret = vuAdd(chop, vuDouble(a), vuDouble(b));
+	float ret = SoftRound::Add(mode, vuDouble(a), vuDouble(b));
 	//DevCon.WriteLn("aExp = %d, bExp = %d", aExp, bExp);
 	//DevCon.WriteLn("0x%08x + 0x%08x = 0x%08x", a, b, (u32&)ret);
 	//DevCon.WriteLn("%f + %f = %f", vuDouble(a), vuDouble(b), ret);
@@ -549,33 +531,33 @@ static __fi VECTOR* _getDst(VURegs* VU)
 		return &VU->VF[_Fd_];
 }
 
-template <float(*Fn)(bool, u32, u32), MACOpDst Dst>
+template <float(*Fn)(FPRoundMode, u32, u32), MACOpDst Dst>
 static __fi void applyBinaryMACOp(VURegs* VU)
 {
 	VECTOR* dst = _getDst<Dst>(VU);
-	const bool chop = vuChops(VU);
-	if (_X) { dst->i.x = VU_MACx_UPDATE(VU, Fn(chop, VU->VF[_Fs_].i.x, VU->VF[_Ft_].i.x)); } else VU_MACx_CLEAR(VU);
-	if (_Y) { dst->i.y = VU_MACy_UPDATE(VU, Fn(chop, VU->VF[_Fs_].i.y, VU->VF[_Ft_].i.y)); } else VU_MACy_CLEAR(VU);
-	if (_Z) { dst->i.z = VU_MACz_UPDATE(VU, Fn(chop, VU->VF[_Fs_].i.z, VU->VF[_Ft_].i.z)); } else VU_MACz_CLEAR(VU);
-	if (_W) { dst->i.w = VU_MACw_UPDATE(VU, Fn(chop, VU->VF[_Fs_].i.w, VU->VF[_Ft_].i.w)); } else VU_MACw_CLEAR(VU);
+	const FPRoundMode mode = SoftRound::Current();
+	if (_X) { dst->i.x = VU_MACx_UPDATE(VU, Fn(mode, VU->VF[_Fs_].i.x, VU->VF[_Ft_].i.x)); } else VU_MACx_CLEAR(VU);
+	if (_Y) { dst->i.y = VU_MACy_UPDATE(VU, Fn(mode, VU->VF[_Fs_].i.y, VU->VF[_Ft_].i.y)); } else VU_MACy_CLEAR(VU);
+	if (_Z) { dst->i.z = VU_MACz_UPDATE(VU, Fn(mode, VU->VF[_Fs_].i.z, VU->VF[_Ft_].i.z)); } else VU_MACz_CLEAR(VU);
+	if (_W) { dst->i.w = VU_MACw_UPDATE(VU, Fn(mode, VU->VF[_Fs_].i.w, VU->VF[_Ft_].i.w)); } else VU_MACw_CLEAR(VU);
 	VU_STAT_UPDATE(VU);
 }
 
-template <float(*Fn)(bool, u32, u32), MACOpDst Dst>
+template <float(*Fn)(FPRoundMode, u32, u32), MACOpDst Dst>
 static __fi void applyBinaryMACOpBroadcast(VURegs* VU, u32 bc)
 {
 	VECTOR* dst = _getDst<Dst>(VU);
-	const bool chop = vuChops(VU);
-	if (_X) { dst->i.x = VU_MACx_UPDATE(VU, Fn(chop, VU->VF[_Fs_].i.x, bc)); } else VU_MACx_CLEAR(VU);
-	if (_Y) { dst->i.y = VU_MACy_UPDATE(VU, Fn(chop, VU->VF[_Fs_].i.y, bc)); } else VU_MACy_CLEAR(VU);
-	if (_Z) { dst->i.z = VU_MACz_UPDATE(VU, Fn(chop, VU->VF[_Fs_].i.z, bc)); } else VU_MACz_CLEAR(VU);
-	if (_W) { dst->i.w = VU_MACw_UPDATE(VU, Fn(chop, VU->VF[_Fs_].i.w, bc)); } else VU_MACw_CLEAR(VU);
+	const FPRoundMode mode = SoftRound::Current();
+	if (_X) { dst->i.x = VU_MACx_UPDATE(VU, Fn(mode, VU->VF[_Fs_].i.x, bc)); } else VU_MACx_CLEAR(VU);
+	if (_Y) { dst->i.y = VU_MACy_UPDATE(VU, Fn(mode, VU->VF[_Fs_].i.y, bc)); } else VU_MACy_CLEAR(VU);
+	if (_Z) { dst->i.z = VU_MACz_UPDATE(VU, Fn(mode, VU->VF[_Fs_].i.z, bc)); } else VU_MACz_CLEAR(VU);
+	if (_W) { dst->i.w = VU_MACw_UPDATE(VU, Fn(mode, VU->VF[_Fs_].i.w, bc)); } else VU_MACw_CLEAR(VU);
 	VU_STAT_UPDATE(VU);
 }
 
-static __fi float _vuOpADD(bool chop, u32 fs, u32 ft)
+static __fi float _vuOpADD(FPRoundMode mode, u32 fs, u32 ft)
 {
-	return vuAdd(chop, vuDouble(fs), vuDouble(ft));
+	return SoftRound::Add(mode, vuDouble(fs), vuDouble(ft));
 }
 
 static __fi void _vuADD(VURegs* VU)
@@ -624,9 +606,9 @@ static __fi void _vuADDAy(VURegs* VU) { vuADDAbc(VU, VU->VF[_Ft_].i.y); }
 static __fi void _vuADDAz(VURegs* VU) { vuADDAbc(VU, VU->VF[_Ft_].i.z); }
 static __fi void _vuADDAw(VURegs* VU) { vuADDAbc(VU, VU->VF[_Ft_].i.w); }
 
-static __fi float _vuOpSUB(bool chop, u32 fs, u32 ft)
+static __fi float _vuOpSUB(FPRoundMode mode, u32 fs, u32 ft)
 {
-	return vuSub(chop, vuDouble(fs), vuDouble(ft));
+	return SoftRound::Sub(mode, vuDouble(fs), vuDouble(ft));
 }
 
 static __fi void _vuSUB(VURegs* VU)
@@ -663,9 +645,9 @@ static __fi void _vuSUBAy(VURegs* VU) { vuSUBAbc(VU, VU->VF[_Ft_].i.y); }
 static __fi void _vuSUBAz(VURegs* VU) { vuSUBAbc(VU, VU->VF[_Ft_].i.z); }
 static __fi void _vuSUBAw(VURegs* VU) { vuSUBAbc(VU, VU->VF[_Ft_].i.w); }
 
-static __fi float _vuOpMUL(bool chop, u32 fs, u32 ft)
+static __fi float _vuOpMUL(FPRoundMode mode, u32 fs, u32 ft)
 {
-	return vuMul(chop, vuDouble(fs), vuDouble(ft));
+	return SoftRound::Mul(mode, vuDouble(fs), vuDouble(ft));
 }
 
 static __fi void _vuMUL(VURegs* VU)
@@ -703,33 +685,33 @@ static __fi void _vuMULAy(VURegs* VU) { vuMULAbc(VU, VU->VF[_Ft_].i.y); }
 static __fi void _vuMULAz(VURegs* VU) { vuMULAbc(VU, VU->VF[_Ft_].i.z); }
 static __fi void _vuMULAw(VURegs* VU) { vuMULAbc(VU, VU->VF[_Ft_].i.w); }
 
-template <float(*Fn)(bool, u32, u32, u32), MACOpDst Dst>
+template <float(*Fn)(FPRoundMode, u32, u32, u32), MACOpDst Dst>
 static __fi void applyTernaryMACOp(VURegs* VU)
 {
 	VECTOR* dst = _getDst<Dst>(VU);
-	const bool chop = vuChops(VU);
-	if (_X) { dst->i.x = VU_MACx_UPDATE(VU, Fn(chop, VU->ACC.i.x, VU->VF[_Fs_].i.x, VU->VF[_Ft_].i.x)); } else VU_MACx_CLEAR(VU);
-	if (_Y) { dst->i.y = VU_MACy_UPDATE(VU, Fn(chop, VU->ACC.i.y, VU->VF[_Fs_].i.y, VU->VF[_Ft_].i.y)); } else VU_MACy_CLEAR(VU);
-	if (_Z) { dst->i.z = VU_MACz_UPDATE(VU, Fn(chop, VU->ACC.i.z, VU->VF[_Fs_].i.z, VU->VF[_Ft_].i.z)); } else VU_MACz_CLEAR(VU);
-	if (_W) { dst->i.w = VU_MACw_UPDATE(VU, Fn(chop, VU->ACC.i.w, VU->VF[_Fs_].i.w, VU->VF[_Ft_].i.w)); } else VU_MACw_CLEAR(VU);
+	const FPRoundMode mode = SoftRound::Current();
+	if (_X) { dst->i.x = VU_MACx_UPDATE(VU, Fn(mode, VU->ACC.i.x, VU->VF[_Fs_].i.x, VU->VF[_Ft_].i.x)); } else VU_MACx_CLEAR(VU);
+	if (_Y) { dst->i.y = VU_MACy_UPDATE(VU, Fn(mode, VU->ACC.i.y, VU->VF[_Fs_].i.y, VU->VF[_Ft_].i.y)); } else VU_MACy_CLEAR(VU);
+	if (_Z) { dst->i.z = VU_MACz_UPDATE(VU, Fn(mode, VU->ACC.i.z, VU->VF[_Fs_].i.z, VU->VF[_Ft_].i.z)); } else VU_MACz_CLEAR(VU);
+	if (_W) { dst->i.w = VU_MACw_UPDATE(VU, Fn(mode, VU->ACC.i.w, VU->VF[_Fs_].i.w, VU->VF[_Ft_].i.w)); } else VU_MACw_CLEAR(VU);
 	VU_STAT_UPDATE(VU);
 }
 
-template <float(*Fn)(bool, u32, u32, u32), MACOpDst Dst>
+template <float(*Fn)(FPRoundMode, u32, u32, u32), MACOpDst Dst>
 static __fi void applyTernaryMACOpBroadcast(VURegs* VU, u32 bc)
 {
 	VECTOR* dst = _getDst<Dst>(VU);
-	const bool chop = vuChops(VU);
-	if (_X) { dst->i.x = VU_MACx_UPDATE(VU, Fn(chop, VU->ACC.i.x, VU->VF[_Fs_].i.x, bc)); } else VU_MACx_CLEAR(VU);
-	if (_Y) { dst->i.y = VU_MACy_UPDATE(VU, Fn(chop, VU->ACC.i.y, VU->VF[_Fs_].i.y, bc)); } else VU_MACy_CLEAR(VU);
-	if (_Z) { dst->i.z = VU_MACz_UPDATE(VU, Fn(chop, VU->ACC.i.z, VU->VF[_Fs_].i.z, bc)); } else VU_MACz_CLEAR(VU);
-	if (_W) { dst->i.w = VU_MACw_UPDATE(VU, Fn(chop, VU->ACC.i.w, VU->VF[_Fs_].i.w, bc)); } else VU_MACw_CLEAR(VU);
+	const FPRoundMode mode = SoftRound::Current();
+	if (_X) { dst->i.x = VU_MACx_UPDATE(VU, Fn(mode, VU->ACC.i.x, VU->VF[_Fs_].i.x, bc)); } else VU_MACx_CLEAR(VU);
+	if (_Y) { dst->i.y = VU_MACy_UPDATE(VU, Fn(mode, VU->ACC.i.y, VU->VF[_Fs_].i.y, bc)); } else VU_MACy_CLEAR(VU);
+	if (_Z) { dst->i.z = VU_MACz_UPDATE(VU, Fn(mode, VU->ACC.i.z, VU->VF[_Fs_].i.z, bc)); } else VU_MACz_CLEAR(VU);
+	if (_W) { dst->i.w = VU_MACw_UPDATE(VU, Fn(mode, VU->ACC.i.w, VU->VF[_Fs_].i.w, bc)); } else VU_MACw_CLEAR(VU);
 	VU_STAT_UPDATE(VU);
 }
 
-static __fi float _vuOpMADD(bool chop, u32 acc, u32 fs, u32 ft)
+static __fi float _vuOpMADD(FPRoundMode mode, u32 acc, u32 fs, u32 ft)
 {
-	return vuAdd(chop, vuDouble(acc), vuMul(chop, vuDouble(fs), vuDouble(ft)));
+	return SoftRound::Add(mode, vuDouble(acc), SoftRound::Mul(mode, vuDouble(fs), vuDouble(ft)));
 }
 
 static __fi void _vuMADD(VURegs* VU)
@@ -766,9 +748,9 @@ static __fi void _vuMADDAy(VURegs* VU) { vuMADDAbc(VU, VU->VF[_Ft_].i.y); }
 static __fi void _vuMADDAz(VURegs* VU) { vuMADDAbc(VU, VU->VF[_Ft_].i.z); }
 static __fi void _vuMADDAw(VURegs* VU) { vuMADDAbc(VU, VU->VF[_Ft_].i.w); }
 
-static __fi float _vuOpMSUB(bool chop, u32 acc, u32 fs, u32 ft)
+static __fi float _vuOpMSUB(FPRoundMode mode, u32 acc, u32 fs, u32 ft)
 {
-	return vuSub(chop, vuDouble(acc), vuMul(chop, vuDouble(fs), vuDouble(ft)));
+	return SoftRound::Sub(mode, vuDouble(acc), SoftRound::Mul(mode, vuDouble(fs), vuDouble(ft)));
 }
 
 static __fi void _vuMSUB(VURegs* VU)
@@ -866,16 +848,16 @@ static __fi void _vuMINIw(VURegs* VU) { applyMinMaxBroadcast<fp_min>(VU, VU->VF[
 
 static __fi void _vuOPMULA(VURegs* VU)
 {
-	const bool chop = vuChops(VU);
-	VU->ACC.i.x = VU_MACx_UPDATE(VU, vuMul(chop, vuDouble(VU->VF[_Fs_].i.y), vuDouble(VU->VF[_Ft_].i.z)));
-	VU->ACC.i.y = VU_MACy_UPDATE(VU, vuMul(chop, vuDouble(VU->VF[_Fs_].i.z), vuDouble(VU->VF[_Ft_].i.x)));
-	VU->ACC.i.z = VU_MACz_UPDATE(VU, vuMul(chop, vuDouble(VU->VF[_Fs_].i.x), vuDouble(VU->VF[_Ft_].i.y)));
+	const FPRoundMode mode = SoftRound::Current();
+	VU->ACC.i.x = VU_MACx_UPDATE(VU, SoftRound::Mul(mode, vuDouble(VU->VF[_Fs_].i.y), vuDouble(VU->VF[_Ft_].i.z)));
+	VU->ACC.i.y = VU_MACy_UPDATE(VU, SoftRound::Mul(mode, vuDouble(VU->VF[_Fs_].i.z), vuDouble(VU->VF[_Ft_].i.x)));
+	VU->ACC.i.z = VU_MACz_UPDATE(VU, SoftRound::Mul(mode, vuDouble(VU->VF[_Fs_].i.x), vuDouble(VU->VF[_Ft_].i.y)));
 	VU_STAT_UPDATE(VU);
 }
 
 static __fi void _vuOPMSUB(VURegs* VU)
 {
-	const bool chop = vuChops(VU);
+	const FPRoundMode mode = SoftRound::Current();
 	VECTOR* dst;
 	float ftx, fty, ftz;
 	float fsx, fsy, fsz;
@@ -891,9 +873,9 @@ static __fi void _vuOPMSUB(VURegs* VU)
 	fsy = vuDouble(VU->VF[_Fs_].i.y);
 	fsz = vuDouble(VU->VF[_Fs_].i.z);
 
-	dst->i.x = VU_MACx_UPDATE(VU, vuSub(chop, vuDouble(VU->ACC.i.x), vuMul(chop, fsy, ftz)));
-	dst->i.y = VU_MACy_UPDATE(VU, vuSub(chop, vuDouble(VU->ACC.i.y), vuMul(chop, fsz, ftx)));
-	dst->i.z = VU_MACz_UPDATE(VU, vuSub(chop, vuDouble(VU->ACC.i.z), vuMul(chop, fsx, fty)));
+	dst->i.x = VU_MACx_UPDATE(VU, SoftRound::Sub(mode, vuDouble(VU->ACC.i.x), SoftRound::Mul(mode, fsy, ftz)));
+	dst->i.y = VU_MACy_UPDATE(VU, SoftRound::Sub(mode, vuDouble(VU->ACC.i.y), SoftRound::Mul(mode, fsz, ftx)));
+	dst->i.z = VU_MACz_UPDATE(VU, SoftRound::Sub(mode, vuDouble(VU->ACC.i.z), SoftRound::Mul(mode, fsx, fty)));
 	VU_STAT_UPDATE(VU);
 }
 
@@ -920,28 +902,19 @@ static __fi void _vuFTOI4 (VURegs* VU) { applyUnaryFunction<floatToInt< 4>>(VU);
 static __fi void _vuFTOI12(VURegs* VU) { applyUnaryFunction<floatToInt<12>>(VU); }
 static __fi void _vuFTOI15(VURegs* VU) { applyUnaryFunction<floatToInt<15>>(VU); }
 
-template <u32 Offset, bool Chop>
+template <u32 Offset>
 static __fi u32 intToFloat(u32 uvalue)
 {
-	float fvalue = Chop ? ChopZero::FromInt(static_cast<s32>(uvalue)) : static_cast<float>(static_cast<s32>(uvalue));
+	float fvalue = SoftRound::FromInt(SoftRound::Current(), static_cast<s32>(uvalue));
 	if (Offset)
 		fvalue *= std::bit_cast<float>(0x3f800000 - (Offset << 23));
 	return std::bit_cast<u32>(fvalue);
 }
 
-template <u32 Offset>
-static __fi void vuITOF(VURegs* VU)
-{
-	if (vuChops(VU))
-		applyUnaryFunction<intToFloat<Offset, true>>(VU);
-	else
-		applyUnaryFunction<intToFloat<Offset, false>>(VU);
-}
-
-static __fi void _vuITOF0(VURegs* VU) { vuITOF<0>(VU); }
-static __fi void _vuITOF4(VURegs* VU) { vuITOF<4>(VU); }
-static __fi void _vuITOF12(VURegs* VU) { vuITOF<12>(VU); }
-static __fi void _vuITOF15(VURegs* VU) { vuITOF<15>(VU); }
+static __fi void _vuITOF0 (VURegs* VU) { applyUnaryFunction<intToFloat< 0>>(VU); }
+static __fi void _vuITOF4 (VURegs* VU) { applyUnaryFunction<intToFloat< 4>>(VU); }
+static __fi void _vuITOF12(VURegs* VU) { applyUnaryFunction<intToFloat<12>>(VU); }
+static __fi void _vuITOF15(VURegs* VU) { applyUnaryFunction<intToFloat<15>>(VU); }
 
 static __fi void _vuCLIP(VURegs* VU)
 {
@@ -987,7 +960,7 @@ static __fi void _vuDIV(VURegs* VU)
 	}
 	else
 	{
-		VU->q.F = vuDiv(vuChops(VU), fs, ft);
+		VU->q.F = SoftRound::Div(SoftRound::Current(), fs, ft);
 		VU->q.F = vuDouble(VU->q.UL);
 	}
 }
@@ -1000,7 +973,7 @@ static __fi void _vuSQRT(VURegs* VU)
 
 	if (ft < 0.0)
 		VU->statusflag |= 0x10;
-	VU->q.F = vuSqrt(vuChops(VU), fabs(ft));
+	VU->q.F = SoftRound::Sqrt(SoftRound::Current(), fabs(ft));
 	VU->q.F = vuDouble(VU->q.UL);
 }
 
@@ -1042,8 +1015,8 @@ static __fi void _vuRSQRT(VURegs* VU)
 			VU->statusflag |= 0x10;
 		}
 
-		temp = vuSqrt(vuChops(VU), fabs(ft));
-		VU->q.F = vuDiv(vuChops(VU), fs, temp);
+		temp = SoftRound::Sqrt(SoftRound::Current(), fabs(ft));
+		VU->q.F = SoftRound::Div(SoftRound::Current(), fs, temp);
 		VU->q.F = vuDouble(VU->q.UL);
 	}
 }
@@ -1694,44 +1667,51 @@ static __ri void _vuWAITP(VURegs* VU)
 {
 }
 
+static __fi float _vuSumOfSquares(VURegs* VU, FPRoundMode mode)
+{
+	const float x = vuDouble(VU->VF[_Fs_].i.x), y = vuDouble(VU->VF[_Fs_].i.y), z = vuDouble(VU->VF[_Fs_].i.z);
+	return SoftRound::Add(mode, SoftRound::Add(mode, SoftRound::Mul(mode, x, x), SoftRound::Mul(mode, y, y)), SoftRound::Mul(mode, z, z));
+}
+
 static __ri void _vuESADD(VURegs* VU)
 {
-	float p = vuDouble(VU->VF[_Fs_].i.x) * vuDouble(VU->VF[_Fs_].i.x) + vuDouble(VU->VF[_Fs_].i.y) * vuDouble(VU->VF[_Fs_].i.y) + vuDouble(VU->VF[_Fs_].i.z) * vuDouble(VU->VF[_Fs_].i.z);
-
-	VU->p.F = p;
+	VU->p.F = _vuSumOfSquares(VU, SoftRound::Current());
 }
 
 static __ri void _vuERSADD(VURegs* VU)
 {
-	float p = (vuDouble(VU->VF[_Fs_].i.x) * vuDouble(VU->VF[_Fs_].i.x)) + (vuDouble(VU->VF[_Fs_].i.y) * vuDouble(VU->VF[_Fs_].i.y)) + (vuDouble(VU->VF[_Fs_].i.z) * vuDouble(VU->VF[_Fs_].i.z));
+	const FPRoundMode mode = SoftRound::Current();
+	float p = _vuSumOfSquares(VU, mode);
 
 	if (p != 0.0)
-		p = 1.0f / p;
+		p = SoftRound::Div(mode, 1.0f, p);
 
 	VU->p.F = p;
 }
 
 static __ri void _vuELENG(VURegs* VU)
 {
-	float p = vuDouble(VU->VF[_Fs_].i.x) * vuDouble(VU->VF[_Fs_].i.x) + vuDouble(VU->VF[_Fs_].i.y) * vuDouble(VU->VF[_Fs_].i.y) + vuDouble(VU->VF[_Fs_].i.z) * vuDouble(VU->VF[_Fs_].i.z);
+	const FPRoundMode mode = SoftRound::Current();
+	float p = _vuSumOfSquares(VU, mode);
 
 	if (p >= 0)
 	{
-		p = sqrt(p);
+		p = SoftRound::Sqrt(mode, p);
 	}
 	VU->p.F = p;
 }
 
 static __ri void _vuERLENG(VURegs* VU)
 {
-	float p = vuDouble(VU->VF[_Fs_].i.x) * vuDouble(VU->VF[_Fs_].i.x) + vuDouble(VU->VF[_Fs_].i.y) * vuDouble(VU->VF[_Fs_].i.y) + vuDouble(VU->VF[_Fs_].i.z) * vuDouble(VU->VF[_Fs_].i.z);
+	const FPRoundMode mode = SoftRound::Current();
+	float p = _vuSumOfSquares(VU, mode);
 
 	if (p >= 0)
 	{
-		p = sqrt(p);
+		p = SoftRound::Sqrt(mode, p);
 		if (p != 0)
 		{
-			p = 1.0f / p;
+			p = SoftRound::Div(mode, 1.0f, p);
 		}
 	}
 	VU->p.F = p;
@@ -1743,11 +1723,12 @@ static __ri float _vuCalculateEATAN(float inputvalue) {
 							0.096420042216778f, -0.055909886956215f, 0.021861229091883f, -0.004054057877511f,
 							0.785398185253143f };
 
-	float result = (eatanconst[0] * inputvalue) + (eatanconst[1] * pow(inputvalue, 3)) + (eatanconst[2] * pow(inputvalue, 5))
+	const FPRoundMode mode = SoftRound::Current();
+	float result = SoftRound::FromDouble(mode, SoftRound::Mul(mode, eatanconst[0], inputvalue) + (eatanconst[1] * pow(inputvalue, 3)) + (eatanconst[2] * pow(inputvalue, 5))
 					+ (eatanconst[3] * pow(inputvalue, 7)) + (eatanconst[4] * pow(inputvalue, 9)) + (eatanconst[5] * pow(inputvalue, 11))
-					+ (eatanconst[6] * pow(inputvalue, 13)) + (eatanconst[7] * pow(inputvalue, 15));
+					+ (eatanconst[6] * pow(inputvalue, 13)) + (eatanconst[7] * pow(inputvalue, 15)));
 
-	result += eatanconst[8];
+	result = SoftRound::Add(mode, result, eatanconst[8]);
 
 	result = vuDouble(*(u32*)&result);
 
@@ -1765,7 +1746,7 @@ static __ri void _vuEATANxy(VURegs* VU)
 	float p = 0;
 	if (vuDouble(VU->VF[_Fs_].i.x) != 0)
 	{
-		p = _vuCalculateEATAN(vuDouble(VU->VF[_Fs_].i.y) / vuDouble(VU->VF[_Fs_].i.x));
+		p = _vuCalculateEATAN(SoftRound::Div(SoftRound::Current(), vuDouble(VU->VF[_Fs_].i.y), vuDouble(VU->VF[_Fs_].i.x)));
 	}
 	VU->p.F = p;
 }
@@ -1775,15 +1756,17 @@ static __ri void _vuEATANxz(VURegs* VU)
 	float p = 0;
 	if (vuDouble(VU->VF[_Fs_].i.x) != 0)
 	{
-		p = _vuCalculateEATAN(vuDouble(VU->VF[_Fs_].i.z) / vuDouble(VU->VF[_Fs_].i.x));
+		p = _vuCalculateEATAN(SoftRound::Div(SoftRound::Current(), vuDouble(VU->VF[_Fs_].i.z), vuDouble(VU->VF[_Fs_].i.x)));
 	}
 	VU->p.F = p;
 }
 
 static __ri void _vuESUM(VURegs* VU)
 {
-	float p = vuDouble(VU->VF[_Fs_].i.x) + vuDouble(VU->VF[_Fs_].i.y) + vuDouble(VU->VF[_Fs_].i.z) + vuDouble(VU->VF[_Fs_].i.w);
-	VU->p.F = p;
+	const FPRoundMode mode = SoftRound::Current();
+	float p = SoftRound::Add(mode, vuDouble(VU->VF[_Fs_].i.x), vuDouble(VU->VF[_Fs_].i.y));
+	p = SoftRound::Add(mode, p, vuDouble(VU->VF[_Fs_].i.z));
+	VU->p.F = SoftRound::Add(mode, p, vuDouble(VU->VF[_Fs_].i.w));
 }
 
 static __ri void _vuERCPR(VURegs* VU)
@@ -1792,7 +1775,7 @@ static __ri void _vuERCPR(VURegs* VU)
 
 	if (p != 0)
 	{
-		p = 1.0 / p;
+		p = SoftRound::Div(SoftRound::Current(), 1.0f, p);
 	}
 
 	VU->p.F = p;
@@ -1804,7 +1787,7 @@ static __ri void _vuESQRT(VURegs* VU)
 
 	if (p >= 0)
 	{
-		p = sqrt(p);
+		p = SoftRound::Sqrt(SoftRound::Current(), p);
 	}
 
 	VU->p.F = p;
@@ -1816,10 +1799,11 @@ static __ri void _vuERSQRT(VURegs* VU)
 
 	if (p >= 0)
 	{
-		p = sqrt(p);
+		const FPRoundMode mode = SoftRound::Current();
+		p = SoftRound::Sqrt(mode, p);
 		if (p)
 		{
-			p = 1.0f / p;
+			p = SoftRound::Div(mode, 1.0f, p);
 		}
 	}
 
@@ -1831,7 +1815,7 @@ static __ri void _vuESIN(VURegs* VU)
 	float sinconsts[5] = {1.0f, -0.166666567325592f, 0.008333025500178f, -0.000198074136279f, 0.000002601886990f};
 	float p = vuDouble(VU->VF[_Fs_].UL[_Fsf_]);
 
-	p = (sinconsts[0] * p) + (sinconsts[1] * pow(p, 3)) + (sinconsts[2] * pow(p, 5)) + (sinconsts[3] * pow(p, 7)) + (sinconsts[4] * pow(p, 9));
+	p = SoftRound::FromDouble(SoftRound::Current(), (sinconsts[0] * p) + (sinconsts[1] * pow(p, 3)) + (sinconsts[2] * pow(p, 5)) + (sinconsts[3] * pow(p, 7)) + (sinconsts[4] * pow(p, 9)));
 	VU->p.F = vuDouble(*(u32*)&p);
 }
 
@@ -1841,10 +1825,11 @@ static __ri void _vuEEXP(VURegs* VU)
 						0.000171562001924f, 0.000005430199963f, 0.000000690600018f};
 	float p = vuDouble(VU->VF[_Fs_].UL[_Fsf_]);
 
-	p = 1.0f + (consts[0] * p) + (consts[1] * pow(p, 2)) + (consts[2] * pow(p, 3)) + (consts[3] * pow(p, 4)) + (consts[4] * pow(p, 5)) + (consts[5] * pow(p, 6));
-	p = pow(p, 4);
+	const FPRoundMode mode = SoftRound::Current();
+	p = SoftRound::FromDouble(mode, SoftRound::Add(mode, 1.0f, SoftRound::Mul(mode, consts[0], p)) + (consts[1] * pow(p, 2)) + (consts[2] * pow(p, 3)) + (consts[3] * pow(p, 4)) + (consts[4] * pow(p, 5)) + (consts[5] * pow(p, 6)));
+	p = SoftRound::FromDouble(mode, pow(p, 4));
 	p = vuDouble(*(u32*)&p);
-	p = 1 / p;
+	p = SoftRound::Div(mode, 1.0f, p);
 
 	VU->p.F = p;
 }

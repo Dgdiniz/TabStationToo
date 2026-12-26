@@ -99,8 +99,9 @@ namespace VU1Jit
 		const char* m_label = "";
 	};
 
-	// The fuzzer. spec: "SEED:COUNT[:MODE]" with MODE timing (the default), jit, both, or, for VU0 on its interpreter and on
-	// its JIT, vu0 and vu0cut (the same with its results cut, as the games with VuAddSubHack need them: ChopZero.h).
+	// The fuzzer. spec: "SEED:COUNT[:MODE[:OPTION...]]" with MODE timing (the default), jit, both, or vu0, which runs VU0 on
+	// its interpreter and on its JIT. The options: how the units round (cut, the default, nearest, down or up: SoftRound.h),
+	// hack (VuAddSubHack) and hashes.
 	struct FuzzStatus
 	{
 		std::atomic<int> state{0}; // 0 idle, 1 running, 2 passed, 3 differences found, 4 bad spec or setup failure

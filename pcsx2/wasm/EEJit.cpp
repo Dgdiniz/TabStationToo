@@ -43,7 +43,7 @@
 #include "VUmicro.h"
 #include "R3000A.h"
 
-#include "wasm/ChopEmit.h"
+#include "wasm/RoundEmit.h"
 #include "wasm/CodeWrites.h"
 #include "wasm/EEJit.h"
 #include "wasm/JitHeat.h"
@@ -2304,6 +2304,111 @@ namespace
 			m_fn.i32_load(addr);
 			FpuDouble();
 		}
+		// How the EE's unit rounds (SoftRound::Current on its thread).
+		static FPRoundMode RoundMode() { return EmuConfig.Cpu.FPUFPCR.GetRoundMode(); }
+		u32 FLocal(int i) { return RoundLocal(i, ValType::F32); }
+		u32 DLocal() { return RoundLocal(2, ValType::F64); }
+		u32 LLocal() { return RoundLocal(3, ValType::I64); }
+		u32 RoundLocal(int i, ValType type)
+		{
+			if (!m_rloc_ok[i])
+			{
+				m_rloc[i] = m_fn.local(type);
+				m_rloc_ok[i] = true;
+			}
+			return m_rloc[i];
+		}
+		// The f64 on the stack as an f32.
+		void RoundDouble(FPRoundMode mode) { RoundEmit::FromDouble(m_fn, mode, DLocal(), ILocal(0)); }
+		// a * b of the two f32 on the stack (eeMul, FPU.cpp).
+		void FpuMul()
+		{
+			Function& f = m_fn;
+			if (RoundMode() == FPRoundMode::Nearest)
+				return f.f32_mul();
+			f.local_set(FLocal(0));
+			f.f64_promote_f32();
+			f.local_get(FLocal(0));
+			f.f64_promote_f32();
+			f.f64_mul();
+			RoundDouble(RoundMode());
+		}
+		// a + b or a - b of the two f32 on the stack (eeAdd and eeSub, FPU.cpp; SoftRound::AddGuarded).
+		void FpuAdd(bool subtract)
+		{
+			Function& f = m_fn;
+			const u32 a = FLocal(0), b = FLocal(1), ua = ILocal(0), ub = ILocal(1), exponent = LLocal();
+			f.local_set(b);
+			f.local_set(a);
+			const auto magnitude = [&](u32 value, u32 bits) {
+				f.local_get(value);
+				f.i32_reinterpret_f32();
+				f.i32_const(0x7fffffff);
+				f.i32_and();
+				f.local_tee(bits);
+			};
+			magnitude(a, ua);
+			magnitude(b, ub);
+			f.local_get(ua);
+			f.local_get(ub);
+			f.i32_gt_u();
+			f.select();
+			f.i32_const(0x7f800000);
+			f.i32_and();
+			f.i64_extend_i32_u();
+			f.i64_const(29);
+			f.i64_shl();
+			f.local_set(exponent);
+			f.i64_const(1174ll << 52);
+			f.local_get(exponent);
+			f.i64_sub();
+			f.f64_reinterpret_i64();
+			f.local_set(DLocal());
+			const auto in_units = [&](u32 value) {
+				f.local_get(value);
+				f.f64_promote_f32();
+				f.local_get(DLocal());
+				f.f64_mul();
+				f.f64_trunc();
+			};
+			in_units(a);
+			in_units(b);
+			if (subtract)
+				f.f64_sub();
+			else
+				f.f64_add();
+			f.i64_const(872ll << 52);
+			f.local_get(exponent);
+			f.i64_add();
+			f.f64_reinterpret_i64();
+			f.f64_mul();
+			RoundDouble(RoundMode());
+			if (RoundMode() == FPRoundMode::NegativeInfinity) // SoftRound::SumOfZero
+			{
+				f.i32_reinterpret_f32();
+				f.local_tee(ILocal(0));
+				f.local_get(a);
+				f.i32_reinterpret_f32();
+				f.local_get(b);
+				f.i32_reinterpret_f32();
+				if (subtract)
+				{
+					f.i32_const(static_cast<s32>(SIGN));
+					f.i32_xor();
+				}
+				f.i32_or();
+				f.i32_const(static_cast<s32>(SIGN));
+				f.i32_and();
+				f.i32_const(0);
+				f.local_get(ILocal(0));
+				f.i32_const(0x7fffffff);
+				f.i32_and();
+				f.i32_eqz();
+				f.select();
+				f.i32_or();
+				f.f32_reinterpret_i32();
+			}
+		}
 		// FCR31 = (FCR31 & and_mask) | or_value
 		void Fcr31AndOr(u32 and_mask, u32 or_value)
 		{
@@ -2419,9 +2524,10 @@ namespace
 					const bool a = k == Kind::ADDA_S || k == Kind::SUBA_S || k == Kind::MULA_S;
 					FpuDoubleReg(FPR(fs));
 					FpuDoubleReg(FPR(ft));
-					if (k == Kind::ADD_S || k == Kind::ADDA_S) f.f32_add();
-					else if (k == Kind::SUB_S || k == Kind::SUBA_S) f.f32_sub();
-					else f.f32_mul();
+					if (k == Kind::MUL_S || k == Kind::MULA_S)
+						FpuMul();
+					else
+						FpuAdd(k == Kind::SUB_S || k == Kind::SUBA_S);
 					FpuStoreChecked(a ? acc : FPR(fd));
 					return;
 				}
@@ -2467,11 +2573,21 @@ namespace
 					}
 					f.else_();
 					{
+						const FPRoundMode mode = EmuConfig.Cpu.FPUDivFPCR.GetRoundMode();
 						f.local_get(sv);
 						FpuDouble();
+						if (mode != FPRoundMode::Nearest)
+							f.f64_promote_f32();
 						f.local_get(tv);
 						FpuDouble();
-						f.f32_div();
+						if (mode != FPRoundMode::Nearest)
+						{
+							f.f64_promote_f32();
+							f.f64_div();
+							RoundDouble(mode);
+						}
+						else
+							f.f32_div();
 						f.i32_reinterpret_f32();
 						f.local_set(sv);
 						f.i32_const(0);
@@ -2512,10 +2628,10 @@ namespace
 					FpuDoubleReg(acc);
 					FpuDoubleReg(FPR(fs));
 					FpuDoubleReg(FPR(ft));
-					f.f32_mul();
+					FpuMul();
 					f.i32_reinterpret_f32();
 					FpuDouble();
-					if (k == Kind::MADD_S) f.f32_add(); else f.f32_sub();
+					FpuAdd(k == Kind::MSUB_S);
 					FpuStoreChecked(FPR(fd));
 					return;
 				}
@@ -2526,8 +2642,8 @@ namespace
 					f.f32_load(acc);
 					FpuDoubleReg(FPR(fs));
 					FpuDoubleReg(FPR(ft));
-					f.f32_mul();
-					if (k == Kind::MADDA_S) f.f32_add(); else f.f32_sub();
+					FpuMul();
+					FpuAdd(k == Kind::MSUBA_S);
 					FpuStoreChecked(acc);
 					return;
 				}
@@ -2607,7 +2723,13 @@ namespace
 					f.i32_const(0);
 					f.i32_const(0);
 					f.i32_load(FPR(fs));
-					f.f32_convert_i32_s();
+					if (RoundMode() == FPRoundMode::Nearest)
+						f.f32_convert_i32_s();
+					else
+					{
+						f.f64_convert_i32_s();
+						RoundDouble(RoundMode());
+					}
 					f.f32_store(FPR(fd));
 					return;
 				case Kind::CVT_W:
@@ -2646,7 +2768,7 @@ namespace
 		// _vu0WaitMicro() in VU0.cpp): generated code handles only the case where it is not (VPU_STAT bit 0
 		// clear, where those calls do nothing) and calls the interpreter's function otherwise. The FMAC ops follow
 		// the VU1 JIT's (VU1JitEmit.cpp, Upper(), Clamp(), Flags()), which match VUops.cpp bit for bit, then
-		// SYNCMSFLAGS() (VUops.cpp). As there, results are cut in the games with VuAddSubHack (vuChops).
+		// SYNCMSFLAGS() (VUops.cpp). Results are rounded as the EE's are, whose thread this runs on: it is not VU0's mode.
 
 		u32 VLocal(int i)
 		{
@@ -2997,14 +3119,9 @@ namespace
 					}
 					else if (o.type == C2::ITOF)
 					{
-						if (CHECK_VUADDSUBHACK)
-						{
-							f.local_set(VLocal(0));
-							ChopEmit::FromInts(f, VLocal(0), r, VLocal(5), VLocal(6));
-							f.local_get(r);
-						}
-						else
-							SimdOp(S::F32x4ConvertI32x4S);
+						f.local_set(VLocal(0));
+						RoundEmit::FromInts(f, RoundMode(), VLocal(0), r, VLocal(5), VLocal(6));
+						f.local_get(r);
 						if (o.sub)
 						{
 							Splat(0x3f800000u - (o.sub << 23));
@@ -3069,35 +3186,13 @@ namespace
 						LdV(Addr(&VU0.ACC));
 						f.local_set(c);
 						Clamp(c);
-						if (CHECK_VUADDSUBHACK)
-						{
-							ChopEmit::Mul(f, a, b, VLocal(7), VLocal(5), VLocal(6));
-							ChopEmit::Add(f, c, VLocal(7), o.k == FMSUB, r, VLocal(5), VLocal(6));
-						}
-						else
-						{
-							f.local_get(c);
-							f.local_get(a);
-							f.local_get(b);
-							SimdOp(S::F32x4Mul);
-							SimdOp(o.k == FMADD ? S::F32x4Add : S::F32x4Sub);
-							f.local_set(r);
-						}
+						RoundEmit::Mul(f, RoundMode(), a, b, VLocal(7), VLocal(5), VLocal(6));
+						RoundEmit::Add(f, RoundMode(), c, VLocal(7), o.k == FMSUB, r, VLocal(5), VLocal(6));
 					}
-					else if (CHECK_VUADDSUBHACK)
-					{
-						if (o.k == FMUL)
-							ChopEmit::Mul(f, a, b, r, VLocal(5), VLocal(6));
-						else
-							ChopEmit::Add(f, a, b, o.k == FSUB, r, VLocal(5), VLocal(6));
-					}
+					else if (o.k == FMUL)
+						RoundEmit::Mul(f, RoundMode(), a, b, r, VLocal(5), VLocal(6));
 					else
-					{
-						f.local_get(a);
-						f.local_get(b);
-						SimdOp(o.k == FADD ? S::F32x4Add : o.k == FSUB ? S::F32x4Sub : S::F32x4Mul);
-						f.local_set(r);
-					}
+						RoundEmit::Add(f, RoundMode(), a, b, o.k == FSUB, r, VLocal(5), VLocal(6));
 					Flags(r, dest);
 					if (o.acc || fd != 0) // fd 0 writes RDzero, which nothing reads
 					{
@@ -3944,6 +4039,8 @@ namespace
 		u32 m_t = 0;
 		u32 m_iloc[4] = {};
 		bool m_iloc_ok[4] = {};
+		u32 m_rloc[4] = {}; // RoundLocal()
+		bool m_rloc_ok[4] = {};
 		bool m_t_ok = false;
 		bool m_vloc_ok[8] = {};
 		u32 m_v, m_k;

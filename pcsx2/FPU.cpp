@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "Common.h"
+#include "SoftRound.h"
 
 #include <cmath>
 
@@ -182,19 +183,38 @@ float fpuDouble(u32 f)
 	}
 }
 
+// The arithmetic of the four operations and the roots. Where the processor does not round as the EE does
+// (WebAssembly), as the recompilers have it (x86/iFPU.cpp): the adder keeps a single bit below the last one, a
+// division has a mode of its own, and a square root alone is the nearest number.
+#ifdef ARCH_WASM
+static __fi float eeAdd(float a, float b) { return SoftRound::AddGuarded(SoftRound::Current(), a, b); }
+static __fi float eeSub(float a, float b) { return SoftRound::AddGuarded(SoftRound::Current(), a, -b); }
+static __fi float eeMul(float a, float b) { return SoftRound::Mul(SoftRound::Current(), a, b); }
+static __fi float eeDiv(float a, float b) { return SoftRound::Div(EmuConfig.Cpu.FPUDivFPCR.GetRoundMode(), a, b); }
+static __fi float eeDivByRoot(float a, float b) { return SoftRound::Div(SoftRound::Current(), a, SoftRound::Sqrt(SoftRound::Current(), b)); }
+static __fi float eeFromInt(s32 a) { return SoftRound::FromInt(SoftRound::Current(), a); }
+#else
+static __fi float eeAdd(float a, float b) { return a + b; }
+static __fi float eeSub(float a, float b) { return a - b; }
+static __fi float eeMul(float a, float b) { return a * b; }
+static __fi float eeDiv(float a, float b) { return a / b; }
+static __fi float eeDivByRoot(float a, float b) { return a / sqrt(b); }
+static __fi float eeFromInt(s32 a) { return (float)a; }
+#endif
+
 void ABS_S() {
 	_FdValUl_ = _FsValUl_ & 0x7fffffff;
 	clearFPUFlags( FPUflagO | FPUflagU );
 }
 
 void ADD_S() {
-	_FdValf_  = fpuDouble( _FsValUl_ ) + fpuDouble( _FtValUl_ );
+	_FdValf_  = eeAdd( fpuDouble( _FsValUl_ ), fpuDouble( _FtValUl_ ) );
 	if (checkOverflow( _FdValUl_, FPUflagO | FPUflagSO)) return;
 	checkUnderflow( _FdValUl_, FPUflagU | FPUflagSU);
 }
 
 void ADDA_S() {
-	_FAValf_  = fpuDouble( _FsValUl_ ) + fpuDouble( _FtValUl_ );
+	_FAValf_  = eeAdd( fpuDouble( _FsValUl_ ), fpuDouble( _FtValUl_ ) );
 	if (checkOverflow( _FAValUl_, FPUflagO | FPUflagSO)) return;
 	checkUnderflow( _FAValUl_, FPUflagU | FPUflagSU);
 }
@@ -248,7 +268,7 @@ void CTC1() {
 }
 
 void CVT_S() {
-	_FdValf_ = (float)_FsValSl_;
+	_FdValf_ = eeFromInt( _FsValSl_ );
 }
 
 void CVT_W() {
@@ -259,7 +279,7 @@ void CVT_W() {
 
 void DIV_S() {
 	if (checkDivideByZero( _FdValUl_, _FtValUl_, _FsValUl_, FPUflagD | FPUflagSD, FPUflagI | FPUflagSI)) return;
-	_FdValf_ = fpuDouble( _FsValUl_ ) / fpuDouble( _FtValUl_ );
+	_FdValf_ = eeDiv( fpuDouble( _FsValUl_ ), fpuDouble( _FtValUl_ ) );
 	if (checkOverflow( _FdValUl_, 0)) return;
 	checkUnderflow( _FdValUl_, 0);
 }
@@ -270,14 +290,14 @@ void DIV_S() {
 */
 void MADD_S() {
 	FPRreg temp;
-	temp.f = fpuDouble( _FsValUl_ ) * fpuDouble( _FtValUl_ );
-	_FdValf_  = fpuDouble( _FAValUl_ ) + fpuDouble( temp.UL );
+	temp.f = eeMul( fpuDouble( _FsValUl_ ), fpuDouble( _FtValUl_ ) );
+	_FdValf_  = eeAdd( fpuDouble( _FAValUl_ ), fpuDouble( temp.UL ) );
 	if (checkOverflow( _FdValUl_, FPUflagO | FPUflagSO)) return;
 	checkUnderflow( _FdValUl_, FPUflagU | FPUflagSU);
 }
 
 void MADDA_S() {
-	_FAValf_ += fpuDouble( _FsValUl_ ) * fpuDouble( _FtValUl_ );
+	_FAValf_  = eeAdd( _FAValf_, eeMul( fpuDouble( _FsValUl_ ), fpuDouble( _FtValUl_ ) ) );
 	if (checkOverflow( _FAValUl_, FPUflagO | FPUflagSO)) return;
 	checkUnderflow( _FAValUl_, FPUflagU | FPUflagSU);
 }
@@ -303,14 +323,14 @@ void MOV_S() {
 
 void MSUB_S() {
 	FPRreg temp;
-	temp.f = fpuDouble( _FsValUl_ ) * fpuDouble( _FtValUl_ );
-	_FdValf_  = fpuDouble( _FAValUl_ ) - fpuDouble( temp.UL );
+	temp.f = eeMul( fpuDouble( _FsValUl_ ), fpuDouble( _FtValUl_ ) );
+	_FdValf_  = eeSub( fpuDouble( _FAValUl_ ), fpuDouble( temp.UL ) );
 	if (checkOverflow( _FdValUl_, FPUflagO | FPUflagSO)) return;
 	checkUnderflow( _FdValUl_, FPUflagU | FPUflagSU);
 }
 
 void MSUBA_S() {
-	_FAValf_ -= fpuDouble( _FsValUl_ ) * fpuDouble( _FtValUl_ );
+	_FAValf_  = eeSub( _FAValf_, eeMul( fpuDouble( _FsValUl_ ), fpuDouble( _FtValUl_ ) ) );
 	if (checkOverflow( _FAValUl_, FPUflagO | FPUflagSO)) return;
 	checkUnderflow( _FAValUl_, FPUflagU | FPUflagSU);
 }
@@ -320,13 +340,13 @@ void MTC1() {
 }
 
 void MUL_S() {
-	_FdValf_  = fpuDouble( _FsValUl_ ) * fpuDouble( _FtValUl_ );
+	_FdValf_  = eeMul( fpuDouble( _FsValUl_ ), fpuDouble( _FtValUl_ ) );
 	if (checkOverflow( _FdValUl_, FPUflagO | FPUflagSO)) return;
 	checkUnderflow( _FdValUl_, FPUflagU | FPUflagSU);
 }
 
 void MULA_S() {
-	_FAValf_  = fpuDouble( _FsValUl_ ) * fpuDouble( _FtValUl_ );
+	_FAValf_  = eeMul( fpuDouble( _FsValUl_ ), fpuDouble( _FtValUl_ ) );
 	if (checkOverflow( _FAValUl_, FPUflagO | FPUflagSO)) return;
 	checkUnderflow( _FAValUl_, FPUflagU | FPUflagSU);
 }
@@ -337,7 +357,6 @@ void NEG_S() {
 }
 
 void RSQRT_S() {
-	FPRreg temp;
 	clearFPUFlags(FPUflagD | FPUflagI);
 
 	if ( ( _FtValUl_ & 0x7F800000 ) == 0 ) { // Ft is zero (Denormals are Zero)
@@ -347,10 +366,9 @@ void RSQRT_S() {
 	}
 	else if ( _FtValUl_ & 0x80000000 ) { // Ft is negative
 		_ContVal_ |= FPUflagI | FPUflagSI;
-		temp.f = sqrt( fabs( fpuDouble( _FtValUl_ ) ) );
-		_FdValf_ = fpuDouble( _FsValUl_ ) / fpuDouble( temp.UL );
+		_FdValf_ = eeDivByRoot( fpuDouble( _FsValUl_ ), fabs( fpuDouble( _FtValUl_ ) ) );
 	}
-	else { _FdValf_ = fpuDouble( _FsValUl_ ) / sqrt( fpuDouble( _FtValUl_ ) ); } // Ft is positive and not zero
+	else { _FdValf_ = eeDivByRoot( fpuDouble( _FsValUl_ ), fpuDouble( _FtValUl_ ) ); } // Ft is positive and not zero
 
 	if (checkOverflow( _FdValUl_, 0)) return;
 	checkUnderflow( _FdValUl_, 0);
@@ -369,13 +387,13 @@ void SQRT_S() {
 }
 
 void SUB_S() {
-	_FdValf_  = fpuDouble( _FsValUl_ ) - fpuDouble( _FtValUl_ );
+	_FdValf_  = eeSub( fpuDouble( _FsValUl_ ), fpuDouble( _FtValUl_ ) );
 	if (checkOverflow( _FdValUl_, FPUflagO | FPUflagSO)) return;
 	checkUnderflow( _FdValUl_, FPUflagU | FPUflagSU);
 }
 
 void SUBA_S() {
-	_FAValf_  = fpuDouble( _FsValUl_ ) - fpuDouble( _FtValUl_ );
+	_FAValf_  = eeSub( fpuDouble( _FsValUl_ ), fpuDouble( _FtValUl_ ) );
 	if (checkOverflow( _FAValUl_, FPUflagO | FPUflagSO)) return;
 	checkUnderflow( _FAValUl_, FPUflagU | FPUflagSU);
 }

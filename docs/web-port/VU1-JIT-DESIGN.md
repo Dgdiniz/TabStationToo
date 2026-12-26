@@ -238,7 +238,7 @@ study), the JIT follows the interpreter:
 
 | Area | microVU (x86) | Interpreter on wasm (the JIT copies this) |
 | --- | --- | --- |
-| Rounding | chop, DAZ/FTZ through MXCSR | IEEE round to nearest, denormals kept (wasm has no mode) |
+| Rounding | chop, DAZ/FTZ through MXCSR | the same mode, in software (`SoftRound.h`); denormals are `vuDouble`'s |
 | O/U flags | only with VUOverflowHack | always computed |
 | Status flag | only in blocks that read it (`vuFlagHack`) | always updated |
 | Flag model | 4 flag instances | the FMAC pipe, 4-cycle write-back |
@@ -910,8 +910,8 @@ DIV, SQRT and RSQRT write the pending `q` at once; `VI[Q]` and the status bits `
 the FDIV entry flushes (`VUops.cpp:92-109`). Q readers (MULq and the like) read the committed `VI[Q]`
 and never stall; WAITQ and any FDIV-pipe op wait. EFU ops write the pending `p`; `VI[P]` at flush; MFP
 reads the committed P without stalling. In generated code these are locals plus a write-back at the static
-flush point. DIV, SQRT and RSQRT are inlined (scalar `f32.div`/`f32.sqrt` on clamped operands, the
-divide-by-zero cases, `vuDouble` on the result; `VUops.cpp:931-1012`); EFU ops call `h_lower` (§5.6).
+flush point. DIV, SQRT and RSQRT are inlined (scalar `f64.div`/`f64.sqrt` on clamped operands, rounded as the
+VU does (§7.8), the divide-by-zero cases, `vuDouble` on the result; `VUops.cpp:931-1012`); EFU ops call `h_lower` (§5.6).
 
 ### 7.5 Branches, delay slots and the VI branch delay
 
@@ -1013,8 +1013,13 @@ the VU thread is a copy followed by `ExecuteGSPacketMTVU` (`Gif_Unit.h:620-631`)
   negative), CLIP, FTOI (scale by 2^k, saturate when the exponent field is ≥ 0x9E, NaN included by sign;
   `i32x4.trunc_sat` gives 0 for NaN, so an extra select is needed), ITOF (convert, then scale by 2^-k),
   MOVE/MR32, ABS as the interpreter computes it.
-- The VU1FPCR rounding and DAZ/FTZ settings have no effect on wasm (`FPControl.h`); ExtraOverflow and
-  SignOverflow are microVU-only. Neither enters the JIT.
+- The rounding of VU0FPCR and VU1FPCR (chop, but for the games `GameIndex.yaml` gives another) is done in
+  software: by the interpreter with `SoftRound.h`, and in generated code with `RoundEmit.h`, for which the
+  mode is a constant (it is part of what a flush depends on, §6.5). A product is exact in double precision
+  and loses the bits a float has no room for. A sum is the nearest one, moved to the float beside it when
+  what it left out of the two operands (Knuth's two-sum) says it went past the exact one. DAZ and FTZ do
+  nothing: `vuDouble` and the result clamp replace denormals. ExtraOverflow and SignOverflow are
+  microVU-only and do not enter the JIT.
 
 ### 7.9 Integer, memory and other ops
 
@@ -1122,8 +1127,9 @@ then owns its JIT instance).
   everywhere (delay slots included) and execution re-enters at learned entries.
 - Each program runs on the interpreter and on the JIT from the same state, and the contract (§9.1) is
   compared; each JIT optimisation can be switched off, so a difference can be bisected to one.
-- Modes `vu0` and `vu0cut` run the programs on VU0's interpreter and JIT, the second with VU0's results cut
-  as the PS2 cuts them (`ChopZero.h`, `wasm/ChopEmit.h`), which the games with `VuAddSubHack` need.
+- Mode `vu0` runs the programs on VU0's interpreter and JIT. Every mode takes options after it: how the VU
+  rounds (`cut`, the default, `nearest`, `down`, `up`) and `hack` (`VuAddSubHack`), so each rounding is
+  compared for each VU.
 - **Both V8 tiers.** Fuzzed programs are fresh and run a few times, so they stay in Liftoff code (the
   spike saw tier-up after 1.5–4 ms of calls). Every volume is also run under `node --no-liftoff`
   (TurboFan only; about 5–10 minutes per 10^6 small programs at 13–18 µs per instruction compiled), so
@@ -1188,7 +1194,7 @@ any JIT error. (`vuCycles` is not the cause with default settings: `vu1Instant =
 
 ### 9.7 Engines
 
-Exactness rests on the wasm spec (IEEE `f32`, no rounding modes, deterministic integer SIMD); NaN bits
+Exactness rests on the wasm spec (IEEE `f32` and `f64`, no rounding modes, deterministic integer SIMD); NaN bits
 matter only for FTOI4/12/15 with NaN inputs, and EFU ops run the interpreter's code (§7.8). The fuzzer
 and lockstep run in Node, in both tiers. Each step's exit also runs the fixed-seed fuzzer in Chrome,
 which needs the page's fuzz entry (§12): `pcsx2-headless` links for Node only (`-sENVIRONMENT=node

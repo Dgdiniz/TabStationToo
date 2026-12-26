@@ -4,7 +4,7 @@
 #include "Common.h"
 
 #include "VU1JitEmit.h"
-#include "ChopEmit.h"
+#include "RoundEmit.h"
 
 #include "MTVU.h"
 #include "VUops.h"
@@ -628,34 +628,19 @@ namespace VU1Jit
 			void St32c(u32 addr, u32 v) { St32(addr, [&] { m_f.i32_const(static_cast<s32>(v)); }); }
 			void Splat(u32 v) { m_f.v128_pooled_i32x4(v, v, v, v); }
 			void Simd(Simd o) { m_f.simd(o); }
-			// VU0 in the games that check its arithmetic bit by bit: results are cut, as the interpreter's are there
-			// (vuChops, VUops.cpp).
-			bool Chops() const { return m_vu == 0 && CHECK_VUADDSUBHACK; }
-			u32 ChopLocal(u32 i)
+			// How this VU's results are rounded: the mode its interpreter runs in (SoftRound::Current).
+			FPRoundMode RoundMode() const { return (m_vu ? EmuConfig.Cpu.VU1FPCR : EmuConfig.Cpu.VU0FPCR).GetRoundMode(); }
+			u32 RoundLocal(u32 i)
 			{
-				if (!m_chop[i])
-					m_chop[i] = m_f.local(ValType::V128);
-				return m_chop[i];
+				if (!m_round[i])
+					m_round[i] = m_f.local((i < 3) ? ValType::V128 : (i == 3) ? ValType::F64 : ValType::I32);
+				return m_round[i];
 			}
 			// dst = a * b, a + b or a - b, as the VU this is for has them.
-			void MulTo(u32 dst, u32 a, u32 b)
-			{
-				if (Chops())
-					return ChopEmit::Mul(m_f, a, b, dst, ChopLocal(0), ChopLocal(1));
-				m_f.local_get(a);
-				m_f.local_get(b);
-				Simd(Simd::F32x4Mul);
-				m_f.local_set(dst);
-			}
-			void AddTo(u32 dst, u32 a, u32 b, bool subtract)
-			{
-				if (Chops())
-					return ChopEmit::Add(m_f, a, b, subtract, dst, ChopLocal(0), ChopLocal(1));
-				m_f.local_get(a);
-				m_f.local_get(b);
-				Simd(subtract ? Simd::F32x4Sub : Simd::F32x4Add);
-				m_f.local_set(dst);
-			}
+			void MulTo(u32 dst, u32 a, u32 b) { RoundEmit::Mul(m_f, RoundMode(), a, b, dst, RoundLocal(0), RoundLocal(1)); }
+			void AddTo(u32 dst, u32 a, u32 b, bool subtract) { RoundEmit::Add(m_f, RoundMode(), a, b, subtract, dst, RoundLocal(0), RoundLocal(1)); }
+			// The f64 on the stack as an f32.
+			void RoundDouble() { RoundEmit::FromDouble(m_f, RoundMode(), RoundLocal(3), RoundLocal(4)); }
 			static u32 DestMask(u32 dest, u32 lane) { return (dest & (8 >> lane)) ? 0xffffffffu : 0; }
 			void DestConst(u32 dest)
 			{
@@ -980,7 +965,7 @@ namespace VU1Jit
 			u32 m_type_run;
 			u32 m_h_kick, m_h_upper, m_h_lower;
 			u32 m_v[8];
-			u32 m_chop[4] = {}; // ChopLocal
+			u32 m_round[5] = {}; // RoundLocal
 			u32 m_i[6];
 			u32 m_hs, m_hn, m_hc_old, m_hc_new; // the upper/lower hazard copies
 			u32 m_dx, m_de; // ScalarDouble
@@ -1730,14 +1715,9 @@ namespace VU1Jit
 					const u32 off = (p.ins.up == U::ITOF0) ? 0 : (p.ins.up == U::ITOF4) ? 4 : (p.ins.up == U::ITOF12) ? 12 : 15;
 					const u32 r = m_v[1];
 					VF(fs);
-					if (Chops())
-					{
-						m_f.local_set(m_v[0]);
-						ChopEmit::FromInts(m_f, m_v[0], r, ChopLocal(0), ChopLocal(1));
-						m_f.local_get(r);
-					}
-					else
-						Simd(Simd::F32x4ConvertI32x4S);
+					m_f.local_set(m_v[0]);
+					RoundEmit::FromInts(m_f, RoundMode(), m_v[0], r, RoundLocal(0), RoundLocal(1));
+					m_f.local_get(r);
 					if (off)
 					{
 						Splat(0x3f800000u - (off << 23));
@@ -1902,34 +1882,16 @@ namespace VU1Jit
 					ClampedVF(ft, 0xE, b);
 					if (sub)
 						ClampedVF(ACC_INDEX, 0xE, c);
-					if (Chops())
-					{
-						const u32 product = sub ? ChopLocal(2) : r;
-						m_f.local_get(a);
-						m_f.shuffle1(yzx, a);
-						m_f.local_set(a);
-						m_f.local_get(b);
-						m_f.shuffle1(zxy, b);
-						m_f.local_set(b);
-						MulTo(product, a, b);
-						if (sub)
-							AddTo(r, c, product, true);
-					}
-					else
-					{
-						if (sub)
-							m_f.local_get(c);
-						m_f.local_get(a);
-						m_f.local_get(a);
-						m_f.shuffle(yzx);
-						m_f.local_get(b);
-						m_f.local_get(b);
-						m_f.shuffle(zxy);
-						Simd(Simd::F32x4Mul);
-						if (sub)
-							Simd(Simd::F32x4Sub);
-						m_f.local_set(r);
-					}
+					const u32 product = sub ? RoundLocal(2) : r;
+					m_f.local_get(a);
+					m_f.shuffle1(yzx, a);
+					m_f.local_set(a);
+					m_f.local_get(b);
+					m_f.shuffle1(zxy, b);
+					m_f.local_set(b);
+					MulTo(product, a, b);
+					if (sub)
+						AddTo(r, c, product, true);
 					// Lazily (see m_pr): the raw x, y and z with the previous raw w, MAC's w bits and the bits above 16
 					// kept explicit, and the status of those w bits explicit.
 					m_f.local_get(r);
@@ -1993,20 +1955,8 @@ namespace VU1Jit
 			if (k == MADD || k == MSUB)
 			{
 				ClampedVF(ACC_INDEX, dest, c);
-				if (Chops())
-				{
-					MulTo(ChopLocal(2), a, b);
-					AddTo(r, c, ChopLocal(2), k == MSUB);
-				}
-				else
-				{
-					m_f.local_get(c);
-					m_f.local_get(a);
-					m_f.local_get(b);
-					Simd(Simd::F32x4Mul);
-					Simd(k == MADD ? Simd::F32x4Add : Simd::F32x4Sub);
-					m_f.local_set(r);
-				}
+				MulTo(RoundLocal(2), a, b);
+				AddTo(r, c, RoundLocal(2), k == MSUB);
 			}
 			else if (k == MUL)
 				MulTo(r, a, b);
@@ -2240,11 +2190,6 @@ namespace VU1Jit
 				case L::SQRT:
 				case L::RSQRT:
 				{
-					if (Chops())
-					{
-						HelperLower(p, delta); // cut in double precision
-						return true;
-					}
 					// _vuDIV, _vuSQRT, _vuRSQRT (VUops.cpp:934-1015): vuDouble'd operands (zero for exponent 0, so
 					// "== 0.0" is an exponent test), the pending status's D and I bits, q through vuDouble. Never
 					// m_i[4] or m_i[5]: this may be a branch's delay slot.
@@ -2307,12 +2252,20 @@ namespace VU1Jit
 						m_f.i32_and();
 						m_f.f32_reinterpret_i32();
 					};
+					const bool nearest = RoundMode() == FPRoundMode::Nearest;
+					const auto root = [&] { // of the f32 on the stack
+						if (nearest)
+							return m_f.f32_sqrt();
+						m_f.f64_promote_f32();
+						m_f.f64_sqrt();
+						RoundDouble();
+					};
 					if (p.ins.lo == L::SQRT)
 					{
 						negative_status();
 						set_q([&] {
 							abs_ft();
-							m_f.f32_sqrt();
+							root();
 							m_f.i32_reinterpret_f32();
 							ScalarDouble();
 						});
@@ -2351,6 +2304,8 @@ namespace VU1Jit
 							m_f.local_get(s);
 							ScalarDouble();
 							m_f.f32_reinterpret_i32();
+							if (!nearest)
+								m_f.f64_promote_f32();
 							if (p.ins.lo == L::DIV)
 							{
 								m_f.local_get(t);
@@ -2360,9 +2315,16 @@ namespace VU1Jit
 							else
 							{
 								abs_ft();
-								m_f.f32_sqrt();
+								root();
 							}
-							m_f.f32_div();
+							if (nearest)
+								m_f.f32_div();
+							else
+							{
+								m_f.f64_promote_f32();
+								m_f.f64_div();
+								RoundDouble();
+							}
 							m_f.i32_reinterpret_f32();
 							ScalarDouble();
 						});

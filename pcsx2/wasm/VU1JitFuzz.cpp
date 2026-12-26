@@ -875,14 +875,15 @@ namespace VU1Jit
 			bool timing = true;
 			bool jit = false;
 			bool vu0 = false; // mode vu0: the programs on VU0 (interpreter against WasmVU0)
-			bool cut = false; // mode vu0cut: the same with the results cut, not rounded (VuAddSubHack, ChopZero.h)
+			FPRoundMode rounding = FPRoundMode::ChopZero; // of both units (SoftRound.h)
+			bool add_sub_hack = false; // VuAddSubHack, as the tri-Ace games run
 			bool hashes = false; // log a hash of each program's interpreter result (to compare engines and tiers)
 		};
 
 		bool ParseFuzzSpec(const std::string& spec, FuzzSpec* out)
 		{
 			const std::vector<std::string_view> parts = StringUtil::SplitString(spec, ':', false);
-			if (parts.size() < 2 || parts.size() > 4)
+			if (parts.size() < 2)
 				return false;
 			const std::optional<u64> seed = StringUtil::FromChars<u64>(parts[0]);
 			const std::optional<u32> count = StringUtil::FromChars<u32>(parts[1]);
@@ -894,15 +895,23 @@ namespace VU1Jit
 			{
 				out->timing = parts[2] == "timing" || parts[2] == "both";
 				out->jit = parts[2] == "jit" || parts[2] == "both";
-				out->cut = parts[2] == "vu0cut";
-				out->vu0 = out->cut || parts[2] == "vu0";
+				out->vu0 = parts[2] == "vu0";
 				if (!out->timing && !out->jit && !out->vu0)
 					return false;
 			}
-			if (parts.size() == 4)
+			for (size_t i = 3; i < parts.size(); i++)
 			{
-				out->hashes = parts[3] == "hashes";
-				if (!out->hashes)
+				if (parts[i] == "hashes")
+					out->hashes = true;
+				else if (parts[i] == "hack")
+					out->add_sub_hack = true;
+				else if (parts[i] == "nearest")
+					out->rounding = FPRoundMode::Nearest;
+				else if (parts[i] == "down")
+					out->rounding = FPRoundMode::NegativeInfinity;
+				else if (parts[i] == "up")
+					out->rounding = FPRoundMode::PositiveInfinity;
+				else if (parts[i] != "cut")
 					return false;
 			}
 			return true;
@@ -920,6 +929,8 @@ namespace VU1Jit
 				std::memcpy(static_cast<void*>(m_saved_regs.get()), &VU1, sizeof(VURegs));
 				m_saved_vu_thread = EmuConfig.Speedhacks.vuThread;
 				m_saved_add_sub_hack = EmuConfig.Gamefixes.VuAddSubHack;
+				m_saved_vu0_fpcr = EmuConfig.Cpu.VU0FPCR;
+				m_saved_vu1_fpcr = EmuConfig.Cpu.VU1FPCR;
 				m_saved_running = vu1InterpMTVURunning;
 				m_saved_fbrst = vu1Thread.vuFBRST;
 				m_saved_top = vu1Thread.vifRegs.top;
@@ -934,6 +945,8 @@ namespace VU1Jit
 				std::memcpy(static_cast<void*>(&VU1), m_saved_regs.get(), sizeof(VURegs));
 				EmuConfig.Speedhacks.vuThread = m_saved_vu_thread;
 				EmuConfig.Gamefixes.VuAddSubHack = m_saved_add_sub_hack;
+				EmuConfig.Cpu.VU0FPCR = m_saved_vu0_fpcr;
+				EmuConfig.Cpu.VU1FPCR = m_saved_vu1_fpcr;
 				vu1InterpMTVURunning = m_saved_running;
 				vu1Thread.vuFBRST = m_saved_fbrst;
 				vu1Thread.vifRegs.top = m_saved_top;
@@ -952,6 +965,8 @@ namespace VU1Jit
 			u8* m_mem;
 			bool m_saved_vu_thread;
 			bool m_saved_add_sub_hack;
+			FPControlRegister m_saved_vu0_fpcr;
+			FPControlRegister m_saved_vu1_fpcr;
 			bool m_saved_running;
 			u32 m_saved_fbrst;
 			u32 m_saved_top;
@@ -1157,7 +1172,10 @@ namespace VU1Jit
 	{
 		FuzzStatus& status = s_fuzz_status;
 		FuzzEnvironment env;
-		EmuConfig.Gamefixes.VuAddSubHack = spec.cut;
+		EmuConfig.Gamefixes.VuAddSubHack = spec.add_sub_hack;
+		EmuConfig.Cpu.VU0FPCR.SetRoundMode(spec.rounding);
+		EmuConfig.Cpu.VU1FPCR.SetRoundMode(spec.rounding);
+		const FPControlRegisterBackup fpcr_backup(EmuConfig.Cpu.VU1FPCR); // the interpreters are also stepped from here
 		ProgramGenerator gen(spec.seed);
 		TimingOracle oracle;
 		oracle.SetLabel("(fuzz)");
@@ -1278,7 +1296,7 @@ namespace VU1Jit
 		FuzzSpec spec;
 		if (!ParseFuzzSpec(spec_string, &spec))
 		{
-			Console.Error(fmt::format("VU1 JIT fuzz: bad spec '{}' (use SEED:COUNT[:timing|jit|both|vu0|vu0cut[:hashes]])", spec_string));
+			Console.Error(fmt::format("VU1 JIT fuzz: bad spec '{}' (use SEED:COUNT[:timing|jit|both|vu0[:cut|nearest|down|up][:hack][:hashes]])", spec_string));
 			s_fuzz_status.state.store(4, std::memory_order_release);
 			return 2;
 		}

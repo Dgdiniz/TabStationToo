@@ -191,9 +191,9 @@ struct FPControlRegister
 	__fi constexpr bool operator!=(const FPControlRegister& rhs) const { return bitmask != rhs.bitmask; }
 #elif defined(ARCH_WASM)
 	// Wasm has no FP control register: floats always round to nearest, keep denormals and
-	// never trap. This keeps whatever callers set in a per-thread value so it reads back,
-	// but arithmetic is unaffected. Code that relies on chop rounding or flush-to-zero
-	// (EE/VU float emulation) behaves differently here; needs proper testing.
+	// never trap. This keeps whatever callers set in a per-thread value so it reads back.
+	// The EE's and the VUs' arithmetic rounds its results by it in software (pcsx2/SoftRound.h),
+	// and replaces denormals by itself; any other arithmetic is unaffected.
 	u32 bitmask;
 
 	static constexpr u32 ROUNDING_CONTROL_SHIFT = 0;

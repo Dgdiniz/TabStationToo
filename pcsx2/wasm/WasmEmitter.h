@@ -74,6 +74,7 @@ namespace WasmJit
 		F32x4Gt = 0x44,
 		F32x4Le = 0x45,
 		F32x4Ge = 0x46,
+		F64x2Lt = 0x49,
 		F64x2Gt = 0x4a,
 		V128Not = 0x4d,
 		V128And = 0x4e,
@@ -333,6 +334,19 @@ namespace WasmJit
 		void f32_mul() { op(0x94); }
 		void f32_div() { op(0x95); }
 		void f32_sqrt() { op(0x91); }
+		void f64_lt() { op(0x63); }
+		void f64_gt() { op(0x64); }
+		void f64_trunc() { op(0x9d); }
+		void f64_sqrt() { op(0x9f); }
+		void f64_add() { op(0xa0); }
+		void f64_sub() { op(0xa1); }
+		void f64_mul() { op(0xa2); }
+		void f64_div() { op(0xa3); }
+		void f32_demote_f64() { op(0xb6); }
+		void f64_convert_i32_s() { op(0xb7); }
+		void f64_promote_f32() { op(0xbb); }
+		void i64_reinterpret_f64() { op(0xbd); }
+		void f64_reinterpret_i64() { op(0xbf); }
 		void i32_wrap_i64() { op(0xa7); }
 		void i64_extend_i32_u() { op(0xad); }
 		void i32_reinterpret_f32() { op(0xbc); }

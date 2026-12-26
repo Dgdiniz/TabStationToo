@@ -84,8 +84,9 @@ Every change must be verified, not assumed.
   function table. Each pthread has its own instance and table: compile, call and release on the same
   thread. Generated code must match the interpreter it replaces bit for bit and is tested against it
   (fuzzing in both engine tiers, and lockstep); never use relaxed SIMD in it.
-- Floats always round to nearest with denormals kept; the FP control register is emulated in
-  software and has no effect.
+- Floats always round to nearest with denormals kept. The FP control register is emulated in software:
+  the EE's and the VUs' arithmetic rounds its results by it itself (`pcsx2/SoftRound.h`, and
+  `pcsx2/wasm/RoundEmit.h` in generated code), and nothing else does.
 - SSE intrinsics are emulated on SIMD128 by Emscripten; some lower to slow scalar code.
 - The browser's main thread must never block. The exported `pcsx2web_*` functions only touch
   atomics and lock-free queues; keep it that way.
