@@ -2798,8 +2798,7 @@ namespace
 			if ((dest & 0xf) != 0xf)
 			{
 				LdV(addr);
-				DestConst(dest);
-				SimdOp(WasmJit::Simd::V128Bitselect);
+				RoundEmit::Merge(m_fn, dest);
 			}
 			m_fn.v128_store(addr);
 		}
@@ -2807,34 +2806,26 @@ namespace
 		static constexpr u32 EXP = 0x7f800000u;
 		static constexpr u32 SIGN = 0x80000000u;
 
-		// local v = vuDouble(v) with the overflow clamp on (also VU_MAC_UPDATE's result).
+		// local v = vuDouble(v) with the overflow clamp on (also VU_MAC_UPDATE's result), as the VU1 JIT has it.
 		void Clamp(u32 v)
 		{
 			using S = WasmJit::Simd;
 			Function& f = m_fn;
-			const u32 e = VLocal(6), sgn = VLocal(7);
+			const u32 m = VLocal(6);
 			f.local_get(v);
-			Splat(EXP);
-			SimdOp(S::V128And);
-			f.local_set(e);
 			f.local_get(v);
-			Splat(SIGN);
+			Splat(0x7fffffffu);
 			SimdOp(S::V128And);
-			f.local_tee(sgn);
+			f.local_tee(m);
+			SimdOp(S::V128Xor); // the sign
+			f.local_get(m);
 			Splat(0x7f7fffffu);
+			SimdOp(S::I32x4MinS);
+			f.local_get(m);
+			Splat(0x007fffffu);
+			SimdOp(S::I32x4GtS);
+			SimdOp(S::V128And);
 			SimdOp(S::V128Or);
-			f.local_get(v);
-			f.local_get(e);
-			Splat(EXP);
-			SimdOp(S::I32x4Eq);
-			SimdOp(S::V128Bitselect);
-			f.local_set(v);
-			f.local_get(sgn);
-			f.local_get(v);
-			f.local_get(e);
-			Splat(0);
-			SimdOp(S::I32x4Eq);
-			SimdOp(S::V128Bitselect);
 			f.local_set(v);
 		}
 
@@ -3186,11 +3177,11 @@ namespace
 						LdV(Addr(&VU0.ACC));
 						f.local_set(c);
 						Clamp(c);
-						RoundEmit::Mul(f, RoundMode(), a, b, VLocal(7), VLocal(5), VLocal(6));
+						RoundEmit::Mul(f, RoundMode(), {a}, {b, bc >= 0}, dest, VLocal(7), VLocal(5), VLocal(6));
 						RoundEmit::Add(f, RoundMode(), c, VLocal(7), o.k == FMSUB, r, VLocal(5), VLocal(6));
 					}
 					else if (o.k == FMUL)
-						RoundEmit::Mul(f, RoundMode(), a, b, r, VLocal(5), VLocal(6));
+						RoundEmit::Mul(f, RoundMode(), {a}, {b, bc >= 0}, dest, r, VLocal(5), VLocal(6));
 					else
 						RoundEmit::Add(f, RoundMode(), a, b, o.k == FSUB, r, VLocal(5), VLocal(6));
 					Flags(r, dest);

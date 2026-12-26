@@ -636,16 +636,17 @@ namespace VU1Jit
 					m_round[i] = m_f.local((i < 3) ? ValType::V128 : (i == 3) ? ValType::F64 : ValType::I32);
 				return m_round[i];
 			}
-			// dst = a * b, a + b or a - b, as the VU this is for has them.
-			void MulTo(u32 dst, u32 a, u32 b) { RoundEmit::Mul(m_f, RoundMode(), a, b, dst, RoundLocal(0), RoundLocal(1)); }
-			void AddTo(u32 dst, u32 a, u32 b, bool subtract) { RoundEmit::Add(m_f, RoundMode(), a, b, subtract, dst, RoundLocal(0), RoundLocal(1)); }
+			// dst = a * b, a + b or a - b, as the VU this is for has them; the product in the lanes of dest only.
+			void MulTo(u32 dst, const RoundEmit::Factor& a, const RoundEmit::Factor& b, u32 dest)
+			{
+				RoundEmit::Mul(m_f, RoundMode(), a, b, dest, dst, RoundLocal(0), RoundLocal(1));
+			}
+			void AddTo(u32 dst, u32 a, u32 b, bool subtract)
+			{
+				RoundEmit::Add(m_f, RoundMode(), a, b, subtract, dst, RoundLocal(0), RoundLocal(1));
+			}
 			// The f64 on the stack as an f32.
 			void RoundDouble() { RoundEmit::FromDouble(m_f, RoundMode(), RoundLocal(3), RoundLocal(4)); }
-			static u32 DestMask(u32 dest, u32 lane) { return (dest & (8 >> lane)) ? 0xffffffffu : 0; }
-			void DestConst(u32 dest)
-			{
-				m_f.v128_pooled_i32x4(DestMask(dest, 0), DestMask(dest, 1), DestMask(dest, 2), DestMask(dest, 3));
-			}
 			// Stores the vector in local v to VF/ACC at addr with the dest mask.
 			void StoreMerged(u32 addr, u32 v, u32 dest)
 			{
@@ -656,8 +657,7 @@ namespace VU1Jit
 					if ((dest & 0xf) != 0xf)
 					{
 						LdV(addr);
-						DestConst(dest);
-						Simd(Simd::V128Bitselect);
+						RoundEmit::Merge(m_f, dest);
 					}
 				});
 			}
@@ -730,8 +730,7 @@ namespace VU1Jit
 				if ((dest & 0xf) != 0xf)
 				{
 					m_f.local_get(VFLocal(r));
-					DestConst(dest);
-					Simd(Simd::V128Bitselect);
+					RoundEmit::Merge(m_f, dest);
 				}
 				m_f.local_set(VFLocal(r));
 			}
@@ -978,8 +977,8 @@ namespace VU1Jit
 			//   VI[MAC]: m_lr | m_vmac, the last entry written back. VI[STATUS] (VstatValue): m_vstat's bits 4-11,
 			//   the low 4 of the last entry written back (m_lr | m_lxstat), and as sticky bits the low 4 of every
 			//   entry written back since m_vstat was set, OR-ed as lane accumulators of the raw values (m_amin: the
-			//   minimum exponent, m_amax: the maximum, m_aor: the signs, m_aun: the minimum |x| - 1, under 0x7fffff
-			//   for a denormal) and m_axs (the explicit low 4 bits).
+			//   minimum |x|, m_amax: the maximum, m_aor: the signs, m_aun: the minimum |x| - 1, under 0x7fffff for a
+			//   denormal) and m_axs (the explicit low 4 bits).
 			u32 m_pmac, m_pstat, m_pclip, m_vmac, m_vstat, m_vclip; // LoadFlags
 			u32 m_pr, m_lr, m_lxstat, m_amin, m_amax, m_aor, m_aun, m_axs;
 			u32 m_snap[4][3]; // per ring slot of the model: the FMAC entry's macflag, statusflag and clipflag
@@ -1312,30 +1311,23 @@ namespace VU1Jit
 		void Emitter::Clamp(u32 v)
 		{
 			// vuDouble (VUops.cpp:443-459) with the overflow clamp on, and VU_MAC_UPDATE's result (VUflags.cpp:15-46):
-			// exponent 0 gives the signed zero, exponent 255 the signed maximum.
-			const u32 e = m_v[6], sgn = m_v[7];
+			// exponent 0 gives the signed zero, exponent 255 the signed maximum. On the bits without the sign, as an
+			// integer: the lesser of it and the largest float's, or 0 when it is below the smallest normal float's.
+			const u32 m = m_v[6];
 			m_f.local_get(v);
-			Splat(EXP);
-			Simd(Simd::V128And);
-			m_f.local_set(e);
 			m_f.local_get(v);
-			Splat(SIGN);
+			Splat(0x7fffffffu);
 			Simd(Simd::V128And);
-			m_f.local_tee(sgn);
+			m_f.local_tee(m);
+			Simd(Simd::V128Xor); // the sign
+			m_f.local_get(m);
 			Splat(0x7f7fffffu);
+			Simd(Simd::I32x4MinS);
+			m_f.local_get(m);
+			Splat(0x007fffffu);
+			Simd(Simd::I32x4GtS);
+			Simd(Simd::V128And);
 			Simd(Simd::V128Or);
-			m_f.local_get(v);
-			m_f.local_get(e);
-			Splat(EXP);
-			Simd(Simd::I32x4Eq);
-			Simd(Simd::V128Bitselect); // exponent 255 ? sign | max : v
-			m_f.local_set(v);
-			m_f.local_get(sgn);
-			m_f.local_get(v);
-			m_f.local_get(e);
-			Splat(0);
-			Simd(Simd::I32x4Eq);
-			Simd(Simd::V128Bitselect); // exponent 0 ? sign : ...
 			m_f.local_set(v);
 		}
 
@@ -1347,8 +1339,7 @@ namespace VU1Jit
 			if ((dest & 0xf) != 0xf)
 			{
 				NeutralRaw();
-				DestConst(dest);
-				Simd(Simd::V128Bitselect);
+				RoundEmit::Merge(m_f, dest);
 			}
 			m_f.local_set(m_pr);
 			m_f.local_get(m_pmac);
@@ -1430,9 +1421,9 @@ namespace VU1Jit
 			m_f.i32_and();
 			m_f.i32_or();
 			// zero: an exponent 0 in some lane
+			Splat(0x00800000u);
 			m_f.local_get(m_amin);
-			Splat(0);
-			Simd(Simd::I32x4Eq);
+			Simd(Simd::I32x4GtS);
 			Simd(Simd::V128AnyTrue);
 			// sign
 			m_f.local_get(m_aor);
@@ -1452,8 +1443,8 @@ namespace VU1Jit
 			m_f.i32_or();
 			// overflow: an exponent 255
 			m_f.local_get(m_amax);
-			Splat(EXP);
-			Simd(Simd::I32x4Eq);
+			Splat(EXP - 1);
+			Simd(Simd::I32x4GtS);
 			Simd(Simd::V128AnyTrue);
 			m_f.i32_const(3);
 			m_f.i32_shl();
@@ -1499,23 +1490,21 @@ namespace VU1Jit
 			{
 				// (status & 0xFF0) | low4 | low4 << 6: the entry's flags go into the sticky accumulators.
 				m_f.local_get(r);
-				Splat(EXP);
+				Splat(0x7fffffffu);
 				Simd(Simd::V128And);
 				m_f.local_tee(m_v[4]);
 				m_f.local_get(m_amin);
-				Simd(Simd::I32x4MinU);
+				Simd(Simd::I32x4MinS);
 				m_f.local_set(m_amin);
 				m_f.local_get(m_v[4]);
 				m_f.local_get(m_amax);
-				Simd(Simd::I32x4MaxU);
+				Simd(Simd::I32x4MaxS);
 				m_f.local_set(m_amax);
 				m_f.local_get(r);
 				m_f.local_get(m_aor);
 				Simd(Simd::V128Or);
 				m_f.local_set(m_aor);
-				m_f.local_get(r);
-				Splat(0x7fffffffu);
-				Simd(Simd::V128And);
+				m_f.local_get(m_v[4]);
 				Splat(1);
 				Simd(Simd::I32x4Sub);
 				m_f.local_get(m_aun);
@@ -1724,7 +1713,7 @@ namespace VU1Jit
 						Simd(Simd::F32x4Mul);
 					}
 					m_f.local_set(r);
-					SetVF(ft, r, dest);
+					SetVF(ft, r, dest, 0xf); // 0, or a number no smaller than 2^-15
 					m_out->native_ops++;
 					return true;
 				}
@@ -1889,15 +1878,14 @@ namespace VU1Jit
 					m_f.local_get(b);
 					m_f.shuffle1(zxy, b);
 					m_f.local_set(b);
-					MulTo(product, a, b);
+					MulTo(product, {a}, {b}, 0xE);
 					if (sub)
 						AddTo(r, c, product, true);
 					// Lazily (see m_pr): the raw x, y and z with the previous raw w, MAC's w bits and the bits above 16
 					// kept explicit, and the status of those w bits explicit.
 					m_f.local_get(r);
 					m_f.local_get(m_pr);
-					DestConst(0xE);
-					Simd(Simd::V128Bitselect);
+					RoundEmit::Merge(m_f, 0xE);
 					m_f.local_set(m_pr);
 					m_f.local_get(m_pmac);
 					m_f.i32_const(static_cast<s32>(0xffff1111u));
@@ -1955,11 +1943,11 @@ namespace VU1Jit
 			if (k == MADD || k == MSUB)
 			{
 				ClampedVF(ACC_INDEX, dest, c);
-				MulTo(RoundLocal(2), a, b);
+				MulTo(RoundLocal(2), {a}, {b, bc >= 0}, dest);
 				AddTo(r, c, RoundLocal(2), k == MSUB);
 			}
 			else if (k == MUL)
-				MulTo(r, a, b);
+				MulTo(r, {a}, {b, bc >= 0}, dest);
 			else
 				AddTo(r, a, b, k == SUB);
 			Flags(r, dest);
@@ -2018,8 +2006,7 @@ namespace VU1Jit
 				{
 					m_f.local_get(m_i[0]);
 					m_f.v128_load(0);
-					DestConst(dest);
-					Simd(Simd::V128Bitselect);
+					RoundEmit::Merge(m_f, dest);
 				}
 				m_f.v128_store(0);
 			};

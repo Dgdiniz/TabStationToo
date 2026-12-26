@@ -706,11 +706,12 @@ interpreter's scalar `f32` code gives (IEEE round to nearest, denormals kept; ve
 
 - One instruction: `f32x4.add/mul`, `pmin`/`pmax`, compares, `i32x4.min/max_s/u`, `and`/`andnot`,
   `narrow`, `shr_s`, `bitmask`, and a lane broadcast written as a 32-bit-lane `i8x16.shuffle` (`vpshufd`).
-- Three: `v128.bitselect` (dest merges today; a lane shuffle of old and new that V8 matches to one blend
-  is to be measured in step 3), `i32x4.ne`. Six: a byte-reversing shuffle. Seven or eight: IEEE
+- Also one: a lane shuffle of old and new, which V8 matches to one blend (dest merges, `RoundEmit::Merge`).
+- Three: `v128.bitselect`, `i32x4.ne`. Six: a byte-reversing shuffle. Seven or eight: IEEE
   `f32x4.min/max`, which the VU never needs (MAX/MINI are integer compares).
-- Operand clamp (`vuDouble`) and result clamp (`VU_MAC_UPDATE`) are the same 7-op integer sequence
-  (spike's `Clamp`). MAC flags: three compares, two narrows, one `bitmask`; status: `i32x4.eq` and a
+- Operand clamp (`vuDouble`) and result clamp (`VU_MAC_UPDATE`) are the same 6-op integer sequence: the
+  bits without the sign, the lesser of them and FLT_MAX's, 0 where they are below the smallest normal's,
+  and the sign put back (`Emitter::Clamp`). MAC flags: three compares, two narrows, one `bitmask`; status: `i32x4.eq` and a
   bitmask, as in the spike. CLIP: compares, narrow, `bitmask`, and a 128-byte interleave table in the
   main module's data.
 - Constants live in locals: Node 24's V8 rematerialises every `v128.const` at each use inside a loop

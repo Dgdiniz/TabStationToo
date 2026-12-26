@@ -29,6 +29,16 @@ namespace RoundEmit
 
 	inline void Splat(Function& f, u32 v) { f.v128_pooled_i32x4(v, v, v, v); }
 
+	/// Of the two vectors on the stack, the first one's lanes in dest (bit 3 is lane 0) and the second one's others.
+	/// A shuffle, which engines know for a blend: one instruction where a select takes three and a constant.
+	inline void Merge(Function& f, u32 dest)
+	{
+		u8 lanes[16];
+		for (u32 i = 0; i < 16; i++)
+			lanes[i] = static_cast<u8>((dest & (8 >> (i / 4))) ? i : i + 16);
+		f.shuffle(lanes);
+	}
+
 	/// Adds to the bits on the stack those of the mask on it: -1 where the float is to move. The next float down
 	/// from a positive one, and up from a negative one, has the bits before its own (SoftRound::Settle).
 	inline void Move(Function& f, FPRoundMode mode, u32 nearest)
@@ -45,8 +55,12 @@ namespace RoundEmit
 		f.simd(mode == FPRoundMode::NegativeInfinity ? Simd::I32x4Sub : Simd::I32x4Add);
 	}
 
-	/// out = the doubles in lo (lanes 0 and 1) and hi (lanes 2 and 3) as floats (SoftRound::FromDouble).
-	inline void FromDoubles(Function& f, FPRoundMode mode, u32 lo, u32 hi, u32 out)
+	/// The lanes of an instruction's dest field, whose bit 3 is lane 0: which halves of a vector hold any of them.
+	inline constexpr u32 ALL_LANES = 0xf, LOW_LANES = 0xc, HIGH_LANES = 0x3;
+
+	/// out = the doubles in lo (lanes 0 and 1) and hi (lanes 2 and 3) as floats (SoftRound::FromDouble): the lanes in
+	/// `lanes`, and anything in the others. When cut, a half with none of them is not read.
+	inline void FromDoubles(Function& f, FPRoundMode mode, u32 lo, u32 hi, u32 lanes, u32 out)
 	{
 		const auto demote = [&](u32 half) {
 			f.local_get(half);
@@ -58,6 +72,19 @@ namespace RoundEmit
 			}
 			f.simd(Simd::F32x4DemoteF64x2Zero);
 		};
+		if (mode == FPRoundMode::ChopZero && !(lanes & HIGH_LANES))
+		{
+			demote(lo);
+			f.local_set(out);
+			return;
+		}
+		if (mode == FPRoundMode::ChopZero && !(lanes & LOW_LANES))
+		{
+			demote(hi);
+			f.shuffle1(LOW_HALVES, out);
+			f.local_set(out);
+			return;
+		}
 		demote(lo);
 		demote(hi);
 		f.shuffle(LOW_HALVES);
@@ -83,33 +110,57 @@ namespace RoundEmit
 		f.local_set(out);
 	}
 
-	/// out = a * b, exact in double precision before it is rounded.
-	inline void Mul(Function& f, FPRoundMode mode, u32 a, u32 b, u32 out, u32 lo, u32 hi)
+	/// A factor of a product: the local with its floats. same: the four are one number.
+	struct Factor
 	{
-		f.local_get(a);
+		u32 v = 0;
+		bool same = false;
+	};
+
+	/// out = a * b in the lanes of `lanes`, exact in double precision before it is rounded; the others get anything.
+	inline void Mul(Function& f, FPRoundMode mode, const Factor& a, const Factor& b, u32 lanes, u32 out, u32 lo, u32 hi)
+	{
 		if (mode == FPRoundMode::Nearest)
 		{
-			f.local_get(b);
+			f.local_get(a.v);
+			f.local_get(b.v);
 			f.simd(Simd::F32x4Mul);
 			f.local_set(out);
 			return;
 		}
-		f.simd(Simd::F64x2PromoteLowF32x4);
-		f.local_get(b);
-		f.simd(Simd::F64x2PromoteLowF32x4);
-		f.simd(Simd::F64x2Mul);
-		f.local_set(lo);
-		f.local_get(a);
-		f.local_get(a);
-		f.shuffle(HIGH_HALF);
-		f.simd(Simd::F64x2PromoteLowF32x4);
-		f.local_get(b);
-		f.local_get(b);
-		f.shuffle(HIGH_HALF);
-		f.simd(Simd::F64x2PromoteLowF32x4);
-		f.simd(Simd::F64x2Mul);
-		f.local_set(hi);
-		FromDoubles(f, mode, lo, hi, out);
+		if (mode != FPRoundMode::ChopZero)
+			lanes = ALL_LANES;
+		const auto half = [&](const Factor& x, u32 which) {
+			f.local_get(x.v);
+			if (which && !x.same)
+			{
+				f.local_get(x.v);
+				f.shuffle(HIGH_HALF);
+			}
+			f.simd(Simd::F64x2PromoteLowF32x4);
+		};
+		const bool low = (lanes & LOW_LANES) != 0, high = (lanes & HIGH_LANES) != 0;
+		const bool once = low && high && b.same; // one number: its double serves both halves
+		if (low)
+		{
+			half(a, 0);
+			half(b, 0);
+			if (once)
+				f.local_tee(hi);
+			f.simd(Simd::F64x2Mul);
+			f.local_set(lo);
+		}
+		if (high)
+		{
+			half(a, 1);
+			if (once)
+				f.local_get(hi);
+			else
+				half(b, 1);
+			f.simd(Simd::F64x2Mul);
+			f.local_set(hi);
+		}
+		FromDoubles(f, mode, lo, hi, lanes, out);
 	}
 
 	/// out = a + b, or a - b: the nearest sum, moved by what it left out of the two (SoftRound::Add).
@@ -184,7 +235,7 @@ namespace RoundEmit
 		f.shuffle(HIGH_HALF);
 		f.simd(Simd::F64x2ConvertLowI32x4S);
 		f.local_set(hi);
-		FromDoubles(f, mode, lo, hi, out);
+		FromDoubles(f, mode, lo, hi, ALL_LANES, out);
 	}
 
 	/// The f64 on the stack as an f32 (SoftRound::FromDouble). value is an f64 local and bits an i32 one.
