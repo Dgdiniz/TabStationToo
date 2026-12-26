@@ -26,12 +26,14 @@
 #include "common/StringUtil.h"
 #include "common/Threading.h"
 
+#include <atomic>
 #include <cctype>
 #include <ctime>
 #ifndef _WIN32
 #include <time.h>
 #endif
 #include <memory>
+#include <numeric>
 
 cdvdStruct cdvd;
 
@@ -45,6 +47,9 @@ static constexpr u8 cdvdParamLength[16] = { 0, 0, 0, 0, 0, 4, 11, 11, 11, 1, 255
 
 static constexpr size_t NVRAM_SIZE = 1024;
 static u8 s_nvram[NVRAM_SIZE];
+
+// The language the console is set to (cdvdSetLanguage()); below 0, the one its settings hold.
+static std::atomic<int> s_language{-1};
 
 static constexpr u32 DEFAULT_MECHA_VERSION = 0x00020603;
 static u32 s_mecha_version = 0;
@@ -157,6 +162,26 @@ static void cdvdCreateNewNVM()
 	std::memcpy(&s_nvram[nvmLayout->config1 + 0x10], biosLangDefaults[BiosRegion], 16);
 }
 
+void cdvdSetLanguage(int language)
+{
+	s_language.store(language, std::memory_order_relaxed);
+}
+
+// Writes the language into the console's settings as the console's own menu does: bit 4 of their first byte says
+// that it is not Japanese, the low five bits of the second name it, and the last byte is the sum of the others,
+// in seven bits.
+static void cdvdApplyLanguage()
+{
+	const int language = s_language.load(std::memory_order_relaxed);
+	if (language < 0)
+		return;
+
+	u8* const config = &s_nvram[getNvmLayout()->config1 + 0x10];
+	config[0] = (config[0] & ~0x10) | (language != 0 ? 0x10 : 0);
+	config[1] = (config[1] & ~0x1F) | (language & 0x1F);
+	config[15] = std::accumulate(config, config + 15, 0u) & 0x7F;
+}
+
 static std::string cdvdGetNVRAMPath()
 {
 	return Path::ReplaceExtension(BiosPath, "nvm");
@@ -186,6 +211,7 @@ void cdvdLoadNVRAM()
 			cdvdCreateNewNVM();
 		}
 	}
+	cdvdApplyLanguage();
 
 	// Also load the mechacon version while we're here.
 	const std::string mecfile = Path::ReplaceExtension(BiosPath, "mec");

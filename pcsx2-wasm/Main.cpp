@@ -2308,6 +2308,15 @@ EMSCRIPTEN_KEEPALIVE void pcsx2web_set_ee_cycle_rate(int rate)
 		s_cycle_rate_request.store(rate, std::memory_order_release);
 }
 
+/// The language the console is set to, which a game reads as it starts, for the next boot: 0 Japanese, 1 English,
+/// 2 French, 3 Spanish, 4 German, 5 Italian, 6 Dutch, 7 Portuguese; -1, the one a console of the BIOS's region
+/// leaves the factory with. Other values are ignored.
+EMSCRIPTEN_KEEPALIVE void pcsx2web_set_language(int language)
+{
+	if (language >= -1 && language <= 7)
+		cdvdSetLanguage(language);
+}
+
 /// Crisp: nearest-neighbour presentation instead of bilinear (applied at the next vsync or boot).
 EMSCRIPTEN_KEEPALIVE void pcsx2web_set_crisp(int crisp)
 {

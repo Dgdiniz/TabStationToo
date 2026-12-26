@@ -74,6 +74,7 @@ set(PCSX2_WASM_EXPORTS
 	_pcsx2web_set_crisp
 	_pcsx2web_set_tv_shader
 	_pcsx2web_set_ee_cycle_rate
+	_pcsx2web_set_language
 	_pcsx2web_vsync_count
 	_pcsx2web_test_snapshot
 	_pcsx2web_test_lose_device

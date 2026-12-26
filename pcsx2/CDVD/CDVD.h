@@ -166,6 +166,11 @@ extern cdvdStruct cdvd;
 
 extern void cdvdReadLanguageParams(u8* config);
 
+/// The language the console is set to when it next loads its settings (cdvdLoadNVRAM()), by the number its menu
+/// keeps it by: 0 Japanese, 1 English, 2 French, 3 Spanish, 4 German, 5 Italian, 6 Dutch, 7 Portuguese. Below 0,
+/// the one the settings hold.
+extern void cdvdSetLanguage(int language);
+
 extern void cdvdLoadNVRAM();
 extern void cdvdSaveNVRAM();
 extern void cdvdReset();
