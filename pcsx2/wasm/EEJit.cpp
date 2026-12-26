@@ -4164,38 +4164,89 @@ namespace
 		s_generation++;
 	}
 
-	// intUpdateCPUCycles(). With an EE cycle rate of 0, here: cpuRegs.cycle += max(cpuBlockCycles >> 3, 1), and
-	// cpuBlockCycles keeps its low 3 bits. With another rate (the EE underclock or overclock speedhack), the
+	// intUpdateCPUCycles(). With an EE cycle rate of 0: cpuRegs.cycle += max(cpuBlockCycles >> 3, 1), and
+	// cpuBlockCycles keeps its low 3 bits. Under 0 (the underclock) the same, with cpuBlockCycles * factor >> 5 for a
+	// block of more than 40: 7 or 5 at -1, by the block's length, 7 at -2 and 9 at -3. Over 0 (the overclock), the
 	// interpreter's own function. `tmp`: an i32 local.
 	void EmitUpdateCycles(Function& f, u32 tmp, u32 type_v_v)
 	{
-		const u32 bc = Addr(intJitBlockCycles());
+		const u32 bc = Addr(intJitBlockCycles()), rate = Addr(&EmuConfig.Speedhacks.EECycleRate);
+		// cpuRegs.cycle += max(tmp, 1); cpuBlockCycles &= 7
+		const auto add = [&] {
+			f.local_set(tmp);
+			f.i32_const(0);
+			f.i32_const(0);
+			f.i64_load(Addr(&cpuRegs.cycle));
+			f.local_get(tmp);
+			f.i32_const(1);
+			f.local_get(tmp);
+			f.select();
+			f.i64_extend_i32_u();
+			f.i64_add();
+			f.i64_store(Addr(&cpuRegs.cycle));
+			f.i32_const(0);
+			f.i32_const(0);
+			f.i32_load(bc);
+			f.i32_const(7);
+			f.i32_and();
+			f.i32_store(bc);
+		};
 		f.i32_const(0);
-		f.i32_load8_s(Addr(&EmuConfig.Speedhacks.EECycleRate));
+		f.i32_load8_s(rate);
 		f.if_();
-		f.i32_const(static_cast<s32>(FnIndex(&intUpdateCPUCycles)));
-		f.call_indirect(type_v_v, 0);
+		{
+			f.i32_const(0);
+			f.i32_load8_s(rate);
+			f.i32_const(0);
+			f.i32_gt_s();
+			f.if_();
+			f.i32_const(static_cast<s32>(FnIndex(&intUpdateCPUCycles)));
+			f.call_indirect(type_v_v, 0);
+			f.else_();
+			f.i32_const(0);
+			f.i32_load(bc);
+			f.local_set(tmp);
+			// (bc * factor) >> 5
+			f.i32_const(7);
+			f.i32_const(5);
+			f.local_get(tmp);
+			f.i32_const(81);
+			f.i32_sub();
+			f.i32_const(88);
+			f.i32_lt_u();
+			f.select();
+			f.i32_const(3);
+			f.i32_const(0);
+			f.i32_load8_s(rate);
+			f.i32_const(1);
+			f.i32_shl();
+			f.i32_sub();
+			f.i32_const(0);
+			f.i32_load8_s(rate);
+			f.i32_const(-1);
+			f.i32_eq();
+			f.select();
+			f.local_get(tmp);
+			f.i32_mul();
+			f.i32_const(5);
+			f.i32_shr_u();
+			// or bc >> 3 for a short block
+			f.local_get(tmp);
+			f.i32_const(3);
+			f.i32_shr_u();
+			f.local_get(tmp);
+			f.i32_const(40);
+			f.i32_gt_u();
+			f.select();
+			add();
+			f.end();
+		}
 		f.else_();
-		f.i32_const(0);
-		f.i32_const(0);
-		f.i64_load(Addr(&cpuRegs.cycle));
 		f.i32_const(0);
 		f.i32_load(bc);
 		f.i32_const(3);
 		f.i32_shr_u();
-		f.local_tee(tmp);
-		f.i32_const(1);
-		f.local_get(tmp);
-		f.select();
-		f.i64_extend_i32_u();
-		f.i64_add();
-		f.i64_store(Addr(&cpuRegs.cycle));
-		f.i32_const(0);
-		f.i32_const(0);
-		f.i32_load(bc);
-		f.i32_const(7);
-		f.i32_and();
-		f.i32_store(bc);
+		add();
 		f.end();
 	}
 
