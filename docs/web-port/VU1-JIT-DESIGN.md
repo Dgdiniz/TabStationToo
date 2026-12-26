@@ -246,7 +246,6 @@ study), the JIT follows the interpreter:
 | XGKICK | whole packet, one instruction later | 1 qword per 2 cycles, progressive |
 | VI branch delay | 4-instruction look-back | 2-cycle window, one register |
 | Upper and lower write the same VF | lower runs with `noWriteVF` | lower op discarded |
-| ILW latency | every VI reader stalls | only branches stall |
 | `MOVE vfN, vfN` | NOP | pipe entry |
 | D-bit | ignored | honoured |
 | Branch in the E-bit delay slot | made a NOP | executed |
@@ -859,8 +858,8 @@ entry.
 All of `VUops.cpp:37-434` happens at compile time in the timing model: FMAC latency 4 and the stall rule
 on `VFread0/1` (reads of VF0, ACC, Q and I never stall); FDIV 7 (DIV, SQRT) and 13 (RSQRT) with every
 FDIV-pipe op waiting for the previous one; EFU latencies 11–54 with the `efu.Cycle -= 1` side effect at
-every EFU-pipe stall test while busy (`:270`); IALU entries for ILW and ILWR only, tested only by
-branches, with masks `1 << It` (so `ILW vi0` still stalls branches on vi0); ISW and ISWR are IALU-pipe
+every EFU-pipe stall test while busy (`:270`); IALU entries for ILW and ILWR only, tested by
+every lower op, with masks `1 << It` (so `ILW vi0` still stalls the readers of vi0); ISW and ISWR are IALU-pipe
 ops that never set `cycles`, so the model zeroes it as `_vu1Exec` does (`VU1microInterp.cpp:121`);
 `_vuTestPipes` order FMAC, FDIV, EFU, IALU, which matters because FSSET's FMAC write-back and the FDIV
 write-back both touch DS/IS; `MOVE vf0` without a pipe entry and `MOVE vfN, vfN` with one. Run time pays
@@ -1051,8 +1050,8 @@ pending D/I; Z set with U on denormal results; `vuDouble` reading the VU0 overfl
 leaving w's MAC bits; the discarded lower op; the 5-bit test of LQI, SQD and SQI, which can change VI0;
 JR targets and the TPC after 0x3ff8 unmasked until the next fetch, and BAL/JALR links computed from them;
 an E-bit in the E-bit delay slot extending the program; a taken branch in the E-bit delay slot applied
-after the budget test; I loads not clamped; `MOVE vfN, vfN` taking a pipe entry; ILW stalling only
-branches; the `(u8)` truncation of the VI-backup decrement; FDIV/EFU stalls to a stale completion time
+after the budget test; I loads not clamped; `MOVE vfN, vfN` taking a pipe entry; the
+`(u8)` truncation of the VI-backup decrement; FDIV/EFU stalls to a stale completion time
 after `VU1.cycle = 0` (the interpreter's, since such states are refused, §4.2). Each one is a fuzzer case.
 
 ---

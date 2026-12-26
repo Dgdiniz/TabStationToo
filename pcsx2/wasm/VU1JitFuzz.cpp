@@ -672,7 +672,7 @@ namespace VU1Jit
 				}
 				if (pattern < 9)
 				{
-					// ILW, then a branch on its register: the IALU pipe stalls only branches (section 7.2).
+					// ILW, then a branch on its register, which waits for the IALU pipe (section 7.2).
 					Put(micro, pc, (MakeLower(Lower::ILW) & ~0x000f0000u) | (reg << 16), MakeUpper(false));
 					if (i + 2 < length)
 					{

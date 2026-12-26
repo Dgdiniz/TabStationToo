@@ -309,12 +309,14 @@ __fi void _vuTestUpperStalls(VURegs* VU, _VURegsNum* VUregsn)
 
 __fi void _vuTestLowerStalls(VURegs* VU, _VURegsNum* VUregsn)
 {
+	// What ILW and ILWR load is there four cycles later, and whatever reads the register sooner waits for it, not
+	// only a branch (microVU's analyzeVIreg1). Programs count on the wait: a DIV or an EFU operation ends meanwhile.
+	_vuTestALUStalls(VU, VUregsn);
 	switch (VUregsn->pipe)
 	{
 		case VUPIPE_FMAC: _vuTestFMACStalls(VU, VUregsn); break;
 		case VUPIPE_FDIV: _vuTestFDIVStalls(VU, VUregsn); break;
 		case VUPIPE_EFU:  _vuTestEFUStalls(VU, VUregsn); break;
-		case VUPIPE_BRANCH: _vuTestALUStalls(VU, VUregsn); break;
 	}
 }
 
