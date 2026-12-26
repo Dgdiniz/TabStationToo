@@ -91,6 +91,7 @@ namespace EEJit
 u32* intJitBlockCycles();
 u32* intJitLastBranchTo();
 bool* intJitBiosHooksActive();
+void intLoadBiosHooks();
 void intJitExecOne();
 void intJitBranchEnd(u32 target);
 void intJitBranchTest();

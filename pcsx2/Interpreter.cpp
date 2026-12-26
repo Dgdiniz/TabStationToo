@@ -658,7 +658,10 @@ static __fi void intTestEventsInStraightLineCode()
 // Avoids reloading these every time the hooks are tested.
 static u32 intElfEntryPoint, intEeloadMain, intEeloadExec;
 
-static void intLoadBiosHooks()
+// As the interpreter starts, once an ELF starts, and after a savestate, which may bring a game that has started into
+// a console still in its BIOS, or the other way round (PostLoadPrep()). Left active, the hooks cost a call into C++
+// at every branch and keep idle loops from being skipped (EEJit.cpp).
+void intLoadBiosHooks()
 {
 	intBiosHooksActive = !VMManager::Internal::HasBootedELF();
 	intElfEntryPoint = VMManager::Internal::GetCurrentELFEntryPoint();

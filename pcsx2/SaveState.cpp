@@ -30,6 +30,9 @@
 #include "VMManager.h"
 #include "VUmicro.h"
 #include "ps2/BiosTools.h"
+#ifdef ARCH_WASM
+#include "wasm/EEJit.h"
+#endif
 
 #include "common/Error.h"
 #include "common/FileSystem.h"
@@ -68,14 +71,23 @@ static void PostLoadPrep()
 {
 	resetCache();
 //	WriteCP0Status(cpuRegs.CP0.n.Status.val);
-	for (int i = 0; i < 48; i++)
+	if (std::memcmp(s_tlb_backup, tlb, sizeof(s_tlb_backup)) != 0)
 	{
-		if (std::memcmp(&s_tlb_backup[i], &tlb[i], sizeof(tlbs)) != 0)
-		{
-			UnmapTLB(s_tlb_backup[i], i);
-			MapTLB(tlb[i], i);
-		}
+		// Every entry of the old table goes out before the first of the state's goes in: two entries may cover the
+		// same pages, and the BIOS starts on a table of its own, laid out another way. Taking an entry out also
+		// drops it from the list of cached pages, which is the state's by now, so that list is put back.
+		const cachedTlbs_t cached_tlbs = cachedTlbs;
+		for (size_t i = 0; i < std::size(tlb); i++)
+			UnmapTLB(s_tlb_backup[i], static_cast<int>(i));
+		for (size_t i = 0; i < std::size(tlb); i++)
+			MapTLB(tlb[i], static_cast<int>(i));
+		cachedTlbs = cached_tlbs;
 	}
+
+#ifdef ARCH_WASM
+	// The state is loaded inside the interpreter, which reads whether a game has started only as it starts itself.
+	intLoadBiosHooks();
+#endif
 
 	if (EmuConfig.Gamefixes.GoemonTlbHack) GoemonPreloadTlb();
 	CBreakPoints::SetSkipFirst(BREAKPOINT_EE, 0);
